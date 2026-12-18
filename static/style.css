@@ -246,3 +246,71 @@ table.tabella { width: 100%; border-collapse: collapse; font-size: 13px; }
   input[type=range] { height: 30px; }
   .canale input[type=range] { width: 30px; }
 }
+
+/* ============================================================
+   Regia modello app (switcher a tocco): programma grande + striscia sorgenti
+   ============================================================ */
+#scheda-regia { max-width: 1400px; margin: 0 auto; }
+
+.palco { display: flex; justify-content: center; margin-bottom: 14px; }
+.prog-schermo {
+  position: relative; width: 100%; max-width: 1100px; aspect-ratio: 16/9;
+  background: #000; border-radius: 12px; overflow: hidden;
+  border: 2px solid #2a2f3a; box-shadow: 0 10px 40px rgba(0,0,0,.5);
+  touch-action: none;
+}
+.prog-schermo canvas, .prog-schermo video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+body.modo-controllo #canvas-programma { display: none; }
+#video-programma[hidden] { display: none; }
+
+.prog-overlay {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  justify-content: space-between; padding: 12px; pointer-events: none;
+}
+.prog-alto { display: flex; gap: 8px; }
+.prog-basso { display: flex; }
+.badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; letter-spacing: .4px;
+  padding: 5px 10px; border-radius: 20px; background: rgba(0,0,0,.55); color: #fff;
+  backdrop-filter: blur(4px);
+}
+.badge[hidden] { display: none; }
+.badge.onair { background: rgba(255,59,59,.9); }
+.badge.rec { background: rgba(255,59,59,.9); animation: pulsa 1.6s infinite; }
+.badge.live { background: rgba(245,184,61,.95); color: #111; }
+.prog-nome {
+  font-size: 15px; font-weight: 700; color: #fff;
+  background: rgba(0,0,0,.55); padding: 6px 12px; border-radius: 8px; backdrop-filter: blur(4px);
+}
+.palco-trans { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: transparent; }
+.palco-trans i { display: block; height: 100%; width: 0; background: var(--giallo); }
+
+/* Striscia sorgenti */
+.sorgenti-area { margin-bottom: 14px; }
+.sorgenti-testa { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.sorgenti-tit { color: var(--tenue); font-size: 13px; }
+.segmentato { display: inline-flex; align-items: center; gap: 2px; background: var(--pannello-2); border: 1px solid var(--bordo); border-radius: 8px; padding: 2px; }
+.segmentato button { background: transparent; border: none; border-radius: 6px; padding: 7px 14px; color: var(--tenue); font-weight: 600; }
+.segmentato button.attivo { background: var(--accento); color: #fff; }
+.durata-sel { width: auto; margin-left: 4px; }
+
+.striscia {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr);
+  gap: 12px; overflow-x: auto; padding-bottom: 6px; scroll-snap-type: x proximity;
+}
+.striscia .tile { scroll-snap-align: start; margin: 0; border-width: 3px; transition: transform .1s, border-color .15s; }
+.striscia .tile:hover { transform: translateY(-2px); }
+.striscia .tile.in-programma { border-color: var(--rosso); box-shadow: 0 0 0 1px var(--rosso), 0 6px 18px rgba(255,59,59,.25); }
+.striscia .tile.in-programma .tile-video::after {
+  content: "● IN ONDA"; position: absolute; top: 6px; left: 6px;
+  font-size: 11px; font-weight: 800; letter-spacing: .4px; color: #fff;
+  background: var(--rosso); padding: 3px 8px; border-radius: 6px;
+}
+.striscia .tile.in-anteprima { border-color: var(--bordo); }
+
+@media (min-width: 1200px) { .striscia { grid-auto-columns: 1fr; } }
+@media (pointer: coarse) {
+  .segmentato button { padding: 10px 16px; }
+  .striscia { grid-auto-columns: minmax(200px, 1fr); }
+}

@@ -55,10 +55,13 @@ class Aggiornatore:
                 c = json.load(f).get("aggiornamenti", {})
         except (OSError, ValueError):
             c = {}
+        # MEVO_AUTOUPDATE=0 disabilita l'auto-aggiornamento (utile in sviluppo, per non
+        # sovrascrivere le modifiche locali non ancora pubblicate).
+        attivo = c.get("attivo", True) and os.environ.get("MEVO_AUTOUPDATE") != "0"
         return {
             "repo": os.environ.get("MEVO_REPO") or c.get("repo") or REPO_PREDEFINITO,
             "branch": os.environ.get("MEVO_BRANCH") or c.get("branch") or "main",
-            "attivo": c.get("attivo", True),
+            "attivo": attivo,
             "intervallo_min": int(c.get("intervallo_min", 30)),
             "token": os.environ.get("MEVO_GH_TOKEN") or c.get("token") or None,
         }

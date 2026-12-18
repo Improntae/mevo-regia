@@ -35,7 +35,7 @@ function durata(sec) {
 // ------------------------------------------------------------------ preferenze locali (per dispositivo)
 
 const PREF_KEY = 'mevo-regia-v2';
-const pref = Object.assign({ preset: {}, durata: 500, ascolta: false, nomeDispositivo: '' },
+const pref = Object.assign({ preset: {}, durata: 500, ascolta: false, nomeDispositivo: '', modoTrans: 'taglio' },
   JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
 const salvaPref = () => localStorage.setItem(PREF_KEY, JSON.stringify(pref));
 
@@ -164,8 +164,7 @@ function creaCamera(cfg, indice) {
     inqOra: Object.assign({ zoom: 1, x: 0.5, y: 0.5 }, cropDi(cfg.id)),
   };
   $('.nome', el).textContent = cfg.nome;
-  el.addEventListener('click', () => comando('preview', { cam: c.id }));
-  el.addEventListener('dblclick', () => comando('take', { cam: c.id }));
+  el.addEventListener('click', () => vaInOnda(c.id));
   c.video.addEventListener('loadeddata', () => el.classList.add('ricevuta'));
   return c;
 }
@@ -309,13 +308,25 @@ async function comando(op, params = {}) {
   }
 }
 
+// Manda una camera in onda: taglio o dissolvenza secondo il modo scelto.
+function vaInOnda(id) {
+  if (!id) return;
+  if (modoTrans() === 'dissolvenza' && id !== S.show.program) {
+    comando('preview', { cam: id });
+    comando('auto', { durata: Number($('#durata').value) || 500 });
+  } else {
+    comando('take', { cam: id });
+  }
+}
+function modoTrans() {
+  return pref.modoTrans === 'dissolvenza' ? 'dissolvenza' : 'taglio';
+}
+
 function aggiornaSelezione() {
   const prog = inOnda();
   for (const c of S.cam.values()) {
-    c.el.classList.toggle('in-anteprima', c.id === S.show.preview);
     c.el.classList.toggle('in-programma', c.id === S.show.program || c.id === prog);
   }
-  $('#nome-anteprima').textContent = S.cam.get(S.show.preview)?.cfg.nome || '-';
   $('#nome-programma').textContent = S.cam.get(prog)?.cfg.nome || '-';
 }
 
@@ -323,8 +334,6 @@ function aggiornaSelezione() {
 
 const canvasProg = $('#canvas-programma');
 const ctxProg = canvasProg.getContext('2d', { alpha: false });
-const canvasAnt = $('#canvas-anteprima');
-const ctxAnt = canvasAnt.getContext('2d', { alpha: false });
 
 function rettangoloSorgente(c, W, H) {
   const v = c.video;
@@ -409,10 +418,11 @@ function fotogramma() {
       $('#barra-trans').style.width = '0';
     }
     aggiornaAudio(t ? f : 1);
+  } else {
+    // Telecomando: il programma e' il video WHEP; qui aggiorna solo i ritagli delle tile.
+    const t = S.show.trans;
+    $('#barra-trans').style.width = t ? (fattoreTrans() * 100) + '%' : '0';
   }
-  // Anteprima locale (entrambi i modi): camera selezionata + inquadratura.
-  const AW = canvasAnt.width, AH = canvasAnt.height;
-  if (!disegnaCamera(ctxAnt, S.show.preview, AW, AH)) schermoVuoto(ctxAnt, AW, AH, 'Nessun segnale');
 }
 
 let ticker = null;
@@ -558,10 +568,12 @@ async function avviaMotore() {
   await avviaUscita();
 }
 
-// ------------------------------------------------------------------ inquadratura (modifica la camera in anteprima)
+// ------------------------------------------------------------------ inquadratura (modifica la camera IN ONDA)
+
+const inqTarget = () => inOnda();
 
 function aggiornaPannelloInq() {
-  const id = S.show.preview;
+  const id = inqTarget();
   const c = S.cam.get(id);
   $('#inq-nome').textContent = c ? c.cfg.nome : '-';
   if (!id) return;
@@ -575,7 +587,7 @@ function aggiornaPannelloInq() {
 }
 
 function impostaInq(valori) {
-  const id = S.show.preview;
+  const id = inqTarget();
   if (!id) return;
   comando('crop', Object.assign({ cam: id }, valori));
 }
@@ -585,7 +597,7 @@ for (const [sel, asse] of [['#inq-zoom', 'zoom'], ['#inq-x', 'x'], ['#inq-y', 'y
 }
 $('#inq-totale').addEventListener('click', () => impostaInq({ zoom: 1, x: 0.5, y: 0.5 }));
 $$('.preset [data-preset]').forEach((b) => b.addEventListener('click', () => {
-  const id = S.show.preview;
+  const id = inqTarget();
   if (!id) return;
   const n = Number(b.dataset.preset);
   pref.preset[id] = pref.preset[id] || [];
@@ -598,35 +610,47 @@ $$('.preset [data-preset]').forEach((b) => b.addEventListener('click', () => {
   }
 }));
 
+// Trascina sul PROGRAMMA per spostare l'inquadratura della camera in onda; rotellina = zoom.
 (() => {
+  const area = $('#prog-schermo');
   let trascina = null;
-  canvasAnt.addEventListener('pointerdown', (e) => {
-    if (!S.show.preview) return;
-    trascina = { x: e.clientX, y: e.clientY, inq: Object.assign({}, cropDi(S.show.preview)) };
-    canvasAnt.setPointerCapture(e.pointerId);
+  area.addEventListener('pointerdown', (e) => {
+    const id = inqTarget();
+    if (!id) return;
+    trascina = { x: e.clientX, y: e.clientY, inq: Object.assign({}, cropDi(id)) };
+    area.setPointerCapture(e.pointerId);
   });
-  canvasAnt.addEventListener('pointermove', (e) => {
+  area.addEventListener('pointermove', (e) => {
     if (!trascina) return;
-    const z = cropDi(S.show.preview).zoom;
-    const box = canvasAnt.getBoundingClientRect();
+    const id = inqTarget();
+    const z = cropDi(id).zoom;
+    const box = area.getBoundingClientRect();
     const dx = (e.clientX - trascina.x) / box.width / z;
     const dy = (e.clientY - trascina.y) / box.height / z;
     impostaInq({ x: clamp(trascina.inq.x - dx, 0, 1), y: clamp(trascina.inq.y - dy, 0, 1) });
   });
-  canvasAnt.addEventListener('pointerup', () => { trascina = null; });
-  canvasAnt.addEventListener('wheel', (e) => {
-    if (!S.show.preview) return;
+  area.addEventListener('pointerup', () => { trascina = null; });
+  area.addEventListener('wheel', (e) => {
+    const id = inqTarget();
+    if (!id) return;
     e.preventDefault();
-    impostaInq({ zoom: clamp(cropDi(S.show.preview).zoom * (e.deltaY < 0 ? 1.06 : 1 / 1.06), 1, 3) });
+    impostaInq({ zoom: clamp(cropDi(id).zoom * (e.deltaY < 0 ? 1.06 : 1 / 1.06), 1, 3) });
   }, { passive: false });
 })();
 
 // ------------------------------------------------------------------ comandi regia
 
-$('#btn-cut').addEventListener('click', () => comando('cut'));
-$('#btn-auto').addEventListener('click', () => comando('auto', { durata: Number($('#durata').value) || 500 }));
+// Modo transizione: Taglio o Dissolvenza (come lo switcher dell'app).
+function aggiornaModoTrans() {
+  $$('#modo-trans [data-trans]').forEach((b) => b.classList.toggle('attivo', b.dataset.trans === modoTrans()));
+  $('#durata').style.display = modoTrans() === 'dissolvenza' ? '' : 'none';
+}
+$$('#modo-trans [data-trans]').forEach((b) => b.addEventListener('click', () => {
+  pref.modoTrans = b.dataset.trans; salvaPref(); aggiornaModoTrans();
+}));
 $('#durata').value = String(pref.durata);
-$('#durata').addEventListener('change', (e) => comando('durata', { durata: Number(e.target.value) }));
+$('#durata').addEventListener('change', (e) => { pref.durata = Number(e.target.value); comando('durata', { durata: Number(e.target.value) }); });
+aggiornaModoTrans();
 $('#audio-segue').addEventListener('change', (e) => comando('audio', { segue: e.target.checked }));
 $('#audio-ascolta').checked = pref.ascolta;
 $('#audio-ascolta').addEventListener('change', (e) => {
@@ -640,10 +664,12 @@ document.addEventListener('keydown', (e) => {
   const cifra = e.code && e.code.startsWith('Digit') ? Number(e.code.slice(5)) : NaN;
   if (cifra >= 1 && cifra <= 9) {
     const c = [...S.cam.values()][cifra - 1];
-    if (c) comando(e.shiftKey ? 'take' : 'preview', { cam: c.id });
+    if (c) vaInOnda(c.id);
     e.preventDefault();
-  } else if (e.code === 'Space') { comando('cut'); e.preventDefault(); }
-  else if (e.code === 'Enter' || e.code === 'NumpadEnter') { comando('auto', { durata: Number($('#durata').value) || 500 }); e.preventDefault(); }
+  } else if (e.code === 'KeyD') {  // D = alterna Taglio/Dissolvenza
+    pref.modoTrans = modoTrans() === 'dissolvenza' ? 'taglio' : 'dissolvenza';
+    salvaPref(); aggiornaModoTrans(); e.preventDefault();
+  }
 });
 
 // REC / DIRETTA (operano sul motore: comandabili da qualsiasi dispositivo)
@@ -915,6 +941,12 @@ async function aggiornaStato() {
   const live = st.diretta.attiva;
   $('#btn-live').classList.toggle('attivo', live);
   if (!confermaLive) $('#live-tempo').textContent = live ? durata(st.diretta.da_secondi) : '';
+  // Badge sovrimpressi sul programma (stile app)
+  $('#badge-onair').hidden = !st.programma.pronto;
+  $('#badge-rec').hidden = !recAttiva;
+  $('#rec-tempo2').textContent = recAttiva ? durata(reg.da_secondi) : '';
+  $('#badge-live').hidden = !live;
+  $('#live-tempo2').textContent = live ? durata(st.diretta.da_secondi) : '';
 
   for (const s of st.camere) {
     const c = S.cam.get(s.id);
@@ -944,10 +976,6 @@ document.addEventListener('visibilitychange', () => {
 (async function inizio() {
   try { S.config = await api('/api/config'); }
   catch (e) { avviso('server', 'Impossibile leggere la configurazione dal motore.', 'errore'); return; }
-
-  // Il telecomando non ha nulla da "avviare": nasconde l'overlay.
-  const avvioEl = $('#avvio');
-  if (avvioEl) avvioEl.classList.add('nascosto');
 
   applicaShow(await api('/api/show').catch(() => SHOW0));
   ricostruisciCamere();

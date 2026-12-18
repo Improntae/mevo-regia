@@ -29,48 +29,44 @@
 <div id="avvisi" class="avvisi" aria-live="polite"></div>
 
 <main>
-  <!-- REGIA -->
+  <!-- REGIA (modello app: tocco = in onda) -->
   <section id="scheda-regia" class="scheda attiva">
-    <div id="avvio" class="avvio">
-      <div>
-        <button id="btn-avvia" class="grande">Avvia la regia</button>
-        <p>Serve un clic per attivare audio e uscita nel browser. Tieni questa scheda in primo piano mentre sei in onda.</p>
+    <div class="palco">
+      <div class="prog-schermo" id="prog-schermo">
+        <canvas id="canvas-programma" width="1920" height="1080"></canvas>
+        <video id="video-programma" muted playsinline autoplay hidden></video>
+        <div class="prog-overlay">
+          <div class="prog-alto">
+            <span id="badge-onair" class="badge onair" hidden>● IN ONDA</span>
+            <span id="badge-rec" class="badge rec" hidden>● REC <i id="rec-tempo2"></i></span>
+            <span id="badge-live" class="badge live" hidden>DIRETTA <i id="live-tempo2"></i></span>
+          </div>
+          <div class="prog-basso"><span id="nome-programma" class="prog-nome">-</span></div>
+        </div>
+        <div class="barra-trans palco-trans"><i id="barra-trans"></i></div>
       </div>
     </div>
 
-    <div class="monitor-riga">
-      <div class="monitor anteprima">
-        <div class="etichetta"><span>ANTEPRIMA</span> <b id="nome-anteprima">-</b></div>
-        <div class="schermo"><canvas id="canvas-anteprima" width="960" height="540"></canvas></div>
-      </div>
-      <div class="transizioni">
-        <button id="btn-cut" class="tasto-cut">TAGLIO<small>Spazio</small></button>
-        <button id="btn-auto" class="tasto-auto">AUTO<small>Invio</small></button>
-        <label>Durata
-          <select id="durata">
+    <div class="sorgenti-area">
+      <div class="sorgenti-testa">
+        <span class="sorgenti-tit">Sorgenti — tocca per mandare in onda</span>
+        <div class="segmentato" id="modo-trans">
+          <button data-trans="taglio" class="attivo">Taglio</button>
+          <button data-trans="dissolvenza">Dissolvenza</button>
+          <select id="durata" class="durata-sel" title="Durata dissolvenza">
             <option value="250">0,25 s</option>
             <option value="500" selected>0,5 s</option>
             <option value="1000">1 s</option>
             <option value="2000">2 s</option>
           </select>
-        </label>
-        <div class="barra-trans"><i id="barra-trans"></i></div>
-      </div>
-      <div class="monitor programma">
-        <div class="etichetta"><span>PROGRAMMA</span> <b id="nome-programma">-</b></div>
-        <div class="schermo">
-          <canvas id="canvas-programma" width="1920" height="1080"></canvas>
-          <video id="video-programma" muted playsinline autoplay hidden></video>
         </div>
       </div>
+      <div id="multiview" class="striscia"></div>
     </div>
-
-    <div id="multiview" class="multiview"></div>
 
     <div class="pannelli">
       <div class="pannello">
-        <h3>Inquadratura <b id="inq-nome">-</b></h3>
-        <p class="nota">Zoom e spostamento digitali sulla camera in anteprima. I movimenti sono morbidi, come una testa motorizzata.</p>
+        <h3>Inquadratura <b id="inq-nome">-</b> <span class="nota">(camera in onda)</span></h3>
         <label class="cursore">Zoom <input type="range" id="inq-zoom" min="1" max="3" step="0.01" value="1"><output id="inq-zoom-v">1.00×</output></label>
         <label class="cursore">Orizzontale <input type="range" id="inq-x" min="0" max="1" step="0.001" value="0.5"></label>
         <label class="cursore">Verticale <input type="range" id="inq-y" min="0" max="1" step="0.001" value="0.5"></label>
@@ -81,12 +77,12 @@
           <button data-preset="2">P3</button>
           <label class="memorizza"><input type="checkbox" id="inq-memorizza"> Memorizza</label>
         </div>
-        <p class="nota">Per salvare un preset: spunta "Memorizza" e premi P1, P2 o P3. Puoi anche trascinare sull'anteprima per spostare l'inquadratura e usare la rotellina per lo zoom.</p>
+        <p class="nota">Zoom e spostamento digitali, morbidi come una testa motorizzata. Puoi anche trascinare sul programma per spostare l'inquadratura e usare la rotellina per lo zoom. Per salvare un preset: spunta "Memorizza" e premi P1/P2/P3.</p>
       </div>
       <div class="pannello">
         <h3>Audio</h3>
         <label class="spunta"><input type="checkbox" id="audio-segue" checked> L'audio segue il video</label>
-        <label class="spunta"><input type="checkbox" id="audio-ascolta"> Ascolta il programma da questo computer</label>
+        <label class="spunta"><input type="checkbox" id="audio-ascolta"> Ascolta il programma da questo dispositivo</label>
         <div id="mixer" class="mixer"></div>
       </div>
     </div>

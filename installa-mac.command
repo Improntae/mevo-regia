@@ -14,7 +14,7 @@ echo "== Installazione di Mevo Regia (motore) =="
 if ! command -v python3 >/dev/null 2>&1 && [ ! -x /usr/bin/python3 ]; then
   echo
   echo "Manca Python 3. Installa gli Strumenti da riga di comando:  xcode-select --install"
-  read -r -p "Premi Invio per chiudere..." _
+  [ -t 0 ] && read -r -p "Premi Invio per chiudere..." _
   exit 1
 fi
 
@@ -70,4 +70,4 @@ echo "Apri la regia da qualsiasi dispositivo su:  http://$(ipconfig getifaddr en
 echo "Log del motore: $LOG"
 sleep 2
 open "http://localhost:8080" 2>/dev/null || true
-read -r -p "Premi Invio per chiudere..." _
+[ -t 0 ] && read -r -p "Premi Invio per chiudere..." _ || true

@@ -40,6 +40,9 @@ TIPI_MDNS_NOTI = [
 ]
 
 PAROLE_MEVO = ("mevo", "logitech", "livestream", "cameraman")
+# Prefissi MAC (OUI) delle Mevo: utili per riconoscerle anche quando Bonjour non risponde.
+# 38:f0:c8 = Livestream (Mevo Start), ricavato dai MAC delle camere.
+OUI_MEVO = ("38:f0:c8",)
 
 QTYPE = {"A": 1, "PTR": 12, "TXT": 16, "AAAA": 28, "SRV": 33, "ANY": 255}
 QTYPE_NOME = {v: k for k, v in QTYPE.items()}
@@ -577,7 +580,10 @@ class Scansione:
         for v in host.values():
             v["porte_aperte"] = sorted(set(v["porte_aperte"]))
             testo = " ".join(v["nomi"]).lower()
-            v["sembra_mevo"] = any(p in testo for p in PAROLE_MEVO) or v["ip"] in ip_camere
+            mac = (v.get("mac") or "").lower()
+            v["mac_mevo"] = any(mac.startswith(o) for o in OUI_MEVO)
+            v["sembra_mevo"] = (any(p in testo for p in PAROLE_MEVO)
+                                or v["ip"] in ip_camere or v["mac_mevo"])
             v["e_questo_computer"] = v["ip"] in locali
 
         # Una camera annuncia il servizio di controllo _ls-cameraman._tcp: marcala come Mevo certa.

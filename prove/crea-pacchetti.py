@@ -18,7 +18,8 @@ DIST = os.path.join(PROGETTO, "dist")
 TOOLS = os.path.join(PROGETTO, "tools")
 RADICE = "MevoRegia"
 
-COMUNI = ["server.py", "scanner.py", "aggiornatore.py", "LEGGIMI.md",
+COMUNI = ["server.py", "scanner.py", "aggiornatore.py", "mevo_camera.py", "LEGGIMI.md",
+          "prove/sonda-protocollo.py",
           "static/index.html", "static/app.js", "static/style.css"]
 TESTO = (".command", ".sh", ".py", ".md", ".html", ".js", ".css", ".bat")
 

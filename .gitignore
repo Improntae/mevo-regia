@@ -1,0 +1,9 @@
+# Binari e dati locali: non vanno nel repo di codice (l'aggiornatore non li tocca)
+bin/
+python/
+dati/
+registrazioni/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

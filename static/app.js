@@ -1,0 +1,967 @@
+'use strict';
+/* Mevo Regia - interfaccia.
+ *
+ * Lo stato della regia (show) vive nel MOTORE (il server sul Mac). Due modi:
+ *  - MOTORE  (?engine): il Mac, con Chrome invisibile. Riceve le camere (WHEP),
+ *    compone il programma su canvas, mixa l'audio e lo manda al server (WHIP).
+ *    E' l'unico che produce il programma. Esegue lo stato show, non lo decide.
+ *  - TELECOMANDO (predefinito): qualsiasi dispositivo. Guarda il programma prodotto
+ *    dal Mac (WHEP video), mostra l'anteprima in locale, e manda COMANDI al server.
+ */
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const MODO = new URLSearchParams(location.search).has('engine') ? 'engine' : 'controllo';
+const ENGINE = MODO === 'engine';
+document.body.classList.add(ENGINE ? 'modo-engine' : 'modo-controllo');
+
+async function api(percorso, corpo) {
+  const opz = corpo === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) };
+  const r = await fetch(percorso, opz);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.messaggio || j.errore || (j.errori || []).join('; ') || r.statusText);
+  return j;
+}
+
+function durata(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+}
+
+// ------------------------------------------------------------------ preferenze locali (per dispositivo)
+
+const PREF_KEY = 'mevo-regia-v2';
+const pref = Object.assign({ preset: {}, durata: 500, ascolta: false, nomeDispositivo: '' },
+  JSON.parse(localStorage.getItem(PREF_KEY) || '{}'));
+const salvaPref = () => localStorage.setItem(PREF_KEY, JSON.stringify(pref));
+
+const MIO_ID = (() => {
+  let id = sessionStorage.getItem('mevo-id');
+  if (!id) { id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem('mevo-id', id); }
+  return id;
+})();
+function nomeDispositivo() {
+  if (ENGINE) return 'Mac (motore)';
+  if (pref.nomeDispositivo) return pref.nomeDispositivo;
+  const p = navigator.platform || '', ua = navigator.userAgent;
+  if (/iPhone/i.test(p)) return 'iPhone';
+  if (/iPad/i.test(p) || (/Mac/i.test(p) && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/Mac/i.test(p)) return 'Mac';
+  if (/Win/i.test(p)) return 'Windows';
+  if (/Linux/i.test(p)) return 'Linux';
+  return 'Dispositivo';
+}
+
+// ------------------------------------------------------------------ stato
+
+const SHOW0 = { seq: -1, camere: [], preview: null, program: null, trans: null, durata: 500, crop: {}, audio: { segue: true, master: 1, canali: {} } };
+
+const S = {
+  config: null,
+  stato: null,
+  show: SHOW0,
+  avviata: false,
+  cam: new Map(),
+  uscita: null,
+  uscitaStato: 'ferma',
+  progVideo: null,   // RTCPeerConnection del programma (telecomando)
+  prendiControllo: false,
+};
+
+const porta = () => (S.stato && S.stato.porte && S.stato.porte.webrtc) || 8889;
+const baseWebRTC = () => `${location.protocol}//${location.hostname}:${porta()}`;
+const inOnda = () => (S.show.trans ? S.show.trans.to : S.show.program);
+
+// ------------------------------------------------------------------ avvisi
+
+const avvisiFissi = new Map();
+function avviso(chiave, testo, tipo = '') {
+  if (!testo) avvisiFissi.delete(chiave); else avvisiFissi.set(chiave, { testo, tipo });
+  const box = $('#avvisi');
+  if (box) box.innerHTML = [...avvisiFissi.values()].map((a) => `<div class="avviso ${a.tipo}">${a.testo}</div>`).join('');
+}
+function avvisoTemporaneo(testo, tipo = 'errore') {
+  const k = 'tmp' + Math.random();
+  avviso(k, esc(testo), tipo);
+  setTimeout(() => avviso(k, ''), 6000);
+}
+
+// ------------------------------------------------------------------ WebRTC
+
+function iceCompleto(pc, ms = 2000) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((ok) => {
+    const t = setTimeout(ok, ms);
+    pc.addEventListener('icegatheringstatechange', () => {
+      if (pc.iceGatheringState === 'complete') { clearTimeout(t); ok(); }
+    });
+  });
+}
+
+async function whep(path, suTraccia) {
+  const pc = new RTCPeerConnection();
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.addTransceiver('audio', { direction: 'recvonly' });
+  pc.ontrack = (e) => suTraccia(e.track);
+  await pc.setLocalDescription(await pc.createOffer());
+  await iceCompleto(pc);
+  const r = await fetch(`${baseWebRTC()}/${path}/whep`, {
+    method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: pc.localDescription.sdp,
+  });
+  if (r.status !== 201 && r.status !== 200) { pc.close(); throw new Error('WHEP ' + r.status); }
+  await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
+  return pc;
+}
+
+function parametriFmtp(sdp, codec, extra) {
+  const pts = [...sdp.matchAll(new RegExp(`a=rtpmap:(\\d+) ${codec}`, 'gi'))].map((m) => m[1]);
+  for (const pt of pts) {
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    if (re.test(sdp)) {
+      sdp = sdp.replace(re, (_, par) => {
+        const mappa = new Map(par.split(';').filter(Boolean).map((kv) => { const [k, ...v] = kv.split('='); return [k.trim(), v.join('=')]; }));
+        for (const [k, v] of Object.entries(extra)) mappa.set(k, String(v));
+        return `a=fmtp:${pt} ` + [...mappa].map(([k, v]) => (v === '' ? k : `${k}=${v}`)).join(';');
+      });
+    } else {
+      const linea = Object.entries(extra).map(([k, v]) => `${k}=${v}`).join(';');
+      sdp = sdp.replace(new RegExp(`(a=rtpmap:${pt} [^\\r\\n]*\\r\\n)`), `$1a=fmtp:${pt} ${linea}\r\n`);
+    }
+  }
+  return sdp;
+}
+function sdpQualita(sdp, kbps) {
+  sdp = parametriFmtp(sdp, 'opus/48000', { stereo: 1, 'sprop-stereo': 1, maxaveragebitrate: 128000, useinbandfec: 1 });
+  sdp = parametriFmtp(sdp, 'H264/90000', { 'x-google-start-bitrate': Math.round(kbps * 0.8), 'x-google-min-bitrate': Math.round(kbps * 0.5), 'x-google-max-bitrate': kbps });
+  return sdp;
+}
+
+// ------------------------------------------------------------------ camere (multiview + sorgenti)
+
+function creaCamera(cfg, indice) {
+  const el = document.createElement('div');
+  el.className = 'tile';
+  el.dataset.id = cfg.id;
+  el.innerHTML = `
+    <div class="tile-video">
+      <video muted playsinline autoplay></video>
+      <div class="ritaglio"></div>
+      <div class="attesa">In attesa del segnale…</div>
+    </div>
+    <div class="tile-info"><span class="num">${indice + 1}</span><span class="nome"></span><span class="kbps"></span></div>
+    <div class="vu"><i></i></div>`;
+  const c = {
+    id: cfg.id, cfg, indice, el,
+    video: $('video', el),
+    stream: new MediaStream(),
+    pc: null, path: null, connessione: false, ultimoTentativo: 0, prontaDa: null,
+    audio: null,
+    inqOra: Object.assign({ zoom: 1, x: 0.5, y: 0.5 }, cropDi(cfg.id)),
+  };
+  $('.nome', el).textContent = cfg.nome;
+  el.addEventListener('click', () => comando('preview', { cam: c.id }));
+  el.addEventListener('dblclick', () => comando('take', { cam: c.id }));
+  c.video.addEventListener('loadeddata', () => el.classList.add('ricevuta'));
+  return c;
+}
+
+function ricostruisciCamere() {
+  const vecchie = S.cam;
+  S.cam = new Map();
+  const mv = $('#multiview');
+  mv.innerHTML = '';
+  S.config.camere.forEach((cfg, i) => {
+    let c = vecchie.get(cfg.id);
+    if (c) {
+      c.cfg = cfg; c.indice = i;
+      $('.nome', c.el).textContent = cfg.nome;
+      $('.num', c.el).textContent = i + 1;
+      vecchie.delete(cfg.id);
+    } else {
+      c = creaCamera(cfg, i);
+    }
+    S.cam.set(cfg.id, c);
+    mv.appendChild(c.el);
+  });
+  for (const c of vecchie.values()) chiudiCamera(c);
+  aggiornaSelezione();
+  costruisciMixer();
+}
+
+function chiudiCamera(c) {
+  if (c.pc) c.pc.close();
+  c.pc = null;
+  if (c.audio) { try { c.audio.src.disconnect(); c.audio.gain && c.audio.gain.disconnect(); } catch (_) { /* gia' scollegato */ } }
+  c.audio = null;
+}
+
+async function connettiCamera(c, path) {
+  c.connessione = true;
+  c.ultimoTentativo = Date.now();
+  chiudiCamera(c);
+  c.stream = new MediaStream();
+  c.el.classList.remove('ricevuta');
+  try {
+    const pc = await whep(path, (traccia) => {
+      c.stream.addTrack(traccia);
+      c.video.srcObject = c.stream;
+      c.video.play().catch(() => {});
+      if (traccia.kind === 'audio' && ENGINE) collegaAudio(c);
+    });
+    c.pc = pc;
+    c.path = path;
+    pc.addEventListener('connectionstatechange', () => {
+      if (['failed', 'closed', 'disconnected'].includes(pc.connectionState) && c.pc === pc) {
+        c.pc = null; c.path = null; c.el.classList.remove('ricevuta');
+      }
+    });
+  } catch (e) {
+    c.path = null;
+  } finally {
+    c.connessione = false;
+  }
+}
+
+function pathDesiderato(c) {
+  const st = (S.stato?.camere || []).find((x) => x.id === c.id);
+  if (!st) return null;
+  if (st.web_pronta) return 'web/' + c.id;
+  if (st.pronta) {
+    if (S.stato.ffmpeg && S.config.audio_per_browser && Date.now() - (c.prontaDa || Date.now()) < 6000) return null;
+    return 'live/' + c.id;
+  }
+  return null;
+}
+
+function gestisciConnessioni() {
+  for (const c of S.cam.values()) {
+    const st = (S.stato?.camere || []).find((x) => x.id === c.id);
+    if (st?.pronta && !c.prontaDa) c.prontaDa = Date.now();
+    if (!st?.pronta) c.prontaDa = null;
+    const voluto = pathDesiderato(c);
+    if (c.connessione) continue;
+    if (!voluto) {
+      if (c.pc && !st?.pronta) { chiudiCamera(c); c.path = null; c.el.classList.remove('ricevuta'); }
+      continue;
+    }
+    if (c.path !== voluto || !c.pc) {
+      if (Date.now() - c.ultimoTentativo > 2500) connettiCamera(c, voluto);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ programma via WHEP (telecomando)
+
+async function connettiProgramma() {
+  if (ENGINE || S.progVideo) return;
+  const v = $('#video-programma');
+  try {
+    const stream = new MediaStream();
+    const pc = await whep('program', (t) => { stream.addTrack(t); v.srcObject = stream; v.play().catch(() => {}); });
+    S.progVideo = pc;
+    pc.addEventListener('connectionstatechange', () => {
+      if (['failed', 'closed', 'disconnected'].includes(pc.connectionState) && S.progVideo === pc) {
+        S.progVideo = null;
+      }
+    });
+  } catch (e) { /* riprovo al prossimo giro */ }
+}
+
+// ------------------------------------------------------------------ comandi (verso il server)
+
+function cropDi(id) {
+  return S.show.crop[id] || { zoom: 1, x: 0.5, y: 0.5 };
+}
+
+function applicaShow(st) {
+  if (!st || typeof st.seq !== 'number') return;
+  S.show = st;
+  $('#durata').value = String(st.durata);
+  aggiornaSelezione();
+  aggiornaPannelloInq();
+  sincronizzaMixer();
+}
+
+// Comando ottimistico: applico subito in locale (reattivita') e invio al server.
+let invioInFlight = false;
+let invioInCoda = null;
+async function comando(op, params = {}) {
+  // Applica subito la parte visibile.
+  if (op === 'preview' && params.cam) S.show.preview = params.cam;
+  else if (op === 'crop' && params.cam) Object.assign(S.show.crop[params.cam] || (S.show.crop[params.cam] = { zoom: 1, x: 0.5, y: 0.5 }), params);
+  else if (op === 'durata') { S.show.durata = params.durata; pref.durata = params.durata; salvaPref(); }
+  aggiornaSelezione(); aggiornaPannelloInq();
+  const payload = Object.assign({ op }, params);
+  if (invioInFlight) { invioInCoda = payload; return; }
+  invioInFlight = true;
+  try {
+    const st = await api('/api/show', payload);
+    applicaShow(st);
+  } catch (e) { /* il prossimo poll riallinea */ }
+  finally {
+    invioInFlight = false;
+    if (invioInCoda) { const p = invioInCoda; invioInCoda = null; comando(p.op, p); }
+  }
+}
+
+function aggiornaSelezione() {
+  const prog = inOnda();
+  for (const c of S.cam.values()) {
+    c.el.classList.toggle('in-anteprima', c.id === S.show.preview);
+    c.el.classList.toggle('in-programma', c.id === S.show.program || c.id === prog);
+  }
+  $('#nome-anteprima').textContent = S.cam.get(S.show.preview)?.cfg.nome || '-';
+  $('#nome-programma').textContent = S.cam.get(prog)?.cfg.nome || '-';
+}
+
+// ------------------------------------------------------------------ disegno
+
+const canvasProg = $('#canvas-programma');
+const ctxProg = canvasProg.getContext('2d', { alpha: false });
+const canvasAnt = $('#canvas-anteprima');
+const ctxAnt = canvasAnt.getContext('2d', { alpha: false });
+
+function rettangoloSorgente(c, W, H) {
+  const v = c.video;
+  const vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return null;
+  const bw = Math.min(vw, vh * W / H);
+  const bh = bw * H / W;
+  const z = c.inqOra.zoom;
+  const sw = bw / z, sh = bh / z;
+  const sx = clamp(c.inqOra.x * vw - sw / 2, 0, vw - sw);
+  const sy = clamp(c.inqOra.y * vh - sh / 2, 0, vh - sh);
+  return { sx, sy, sw, sh, vw, vh };
+}
+
+function disegnaCamera(ctx, id, W, H, alfa = 1) {
+  const c = S.cam.get(id);
+  if (!c || c.video.readyState < 2) return false;
+  const r = rettangoloSorgente(c, W, H);
+  if (!r) return false;
+  ctx.globalAlpha = alfa;
+  ctx.drawImage(c.video, r.sx, r.sy, r.sw, r.sh, 0, 0, W, H);
+  ctx.globalAlpha = 1;
+  return true;
+}
+
+function schermoVuoto(ctx, W, H, testo) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  if (testo) {
+    ctx.fillStyle = '#5a6170';
+    ctx.font = `${Math.round(H / 22)}px -apple-system, Segoe UI, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText(testo, W / 2, H / 2);
+  }
+}
+
+function fattoreTrans() {
+  const t = S.show.trans;
+  if (!t) return 1;
+  return clamp((Date.now() - t.t0 * 1000) / t.durata, 0, 1);
+}
+
+function animaInquadrature() {
+  for (const c of S.cam.values()) {
+    const obi = cropDi(c.id);
+    const k = 0.18;
+    for (const asse of ['zoom', 'x', 'y']) {
+      const d = obi[asse] - c.inqOra[asse];
+      c.inqOra[asse] = Math.abs(d) < 0.0006 ? obi[asse] : c.inqOra[asse] + d * k;
+    }
+    const r = rettangoloSorgente(c, 16, 9);
+    const rit = $('.ritaglio', c.el);
+    const ritagliata = r && c.inqOra.zoom > 1.001;
+    c.el.classList.toggle('con-ritaglio', !!ritagliata);
+    if (ritagliata) {
+      rit.style.left = (100 * r.sx / r.vw) + '%';
+      rit.style.top = (100 * r.sy / r.vh) + '%';
+      rit.style.width = (100 * r.sw / r.vw) + '%';
+      rit.style.height = (100 * r.sh / r.vh) + '%';
+    }
+  }
+}
+
+function fotogramma() {
+  animaInquadrature();
+  // Programma: solo il MOTORE lo compone. Il telecomando lo guarda come video.
+  if (ENGINE) {
+    const W = canvasProg.width, H = canvasProg.height;
+    ctxProg.fillStyle = '#000';
+    ctxProg.fillRect(0, 0, W, H);
+    const t = S.show.trans;
+    let f = 1;
+    if (t) {
+      f = fattoreTrans();
+      disegnaCamera(ctxProg, S.show.program, W, H, 1);
+      disegnaCamera(ctxProg, t.to, W, H, f);
+      $('#barra-trans').style.width = (f * 100) + '%';
+    } else {
+      if (!disegnaCamera(ctxProg, S.show.program, W, H)) {
+        schermoVuoto(ctxProg, W, H, S.show.program ? 'Nessun segnale' : 'Nessuna camera');
+      }
+      $('#barra-trans').style.width = '0';
+    }
+    aggiornaAudio(t ? f : 1);
+  }
+  // Anteprima locale (entrambi i modi): camera selezionata + inquadratura.
+  const AW = canvasAnt.width, AH = canvasAnt.height;
+  if (!disegnaCamera(ctxAnt, S.show.preview, AW, AH)) schermoVuoto(ctxAnt, AW, AH, 'Nessun segnale');
+}
+
+let ticker = null;
+function avviaTicker(fps) {
+  if (ticker) ticker.terminate();
+  const codice = 'let t;onmessage=(e)=>{clearInterval(t);t=setInterval(()=>postMessage(0),e.data)}';
+  ticker = new Worker(URL.createObjectURL(new Blob([codice], { type: 'text/javascript' })));
+  ticker.onmessage = fotogramma;
+  ticker.postMessage(1000 / fps);
+}
+
+// ------------------------------------------------------------------ audio (solo MOTORE)
+
+const A = { ctx: null, bus: null, master: null, dest: null, analyserProg: null, bufProg: null };
+
+async function avviaAudio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  try { A.ctx = new Ctx({ sampleRate: 48000, latencyHint: 'interactive' }); }
+  catch (_) { A.ctx = new Ctx(); }  // alcuni ambienti rifiutano i vincoli
+  // Resume ritentato in background: senza audio (headless) non si risolve, ma non blocca.
+  const tentaResume = () => { if (A.ctx && A.ctx.state !== 'running') A.ctx.resume().catch(() => {}); };
+  tentaResume();
+  for (let i = 1; i <= 5; i++) setTimeout(tentaResume, i * 400);
+  A.bus = A.ctx.createGain();
+  A.master = A.ctx.createGain();
+  A.master.gain.value = S.show.audio.master ?? 1;
+  A.dest = A.ctx.createMediaStreamDestination();
+  A.analyserProg = A.ctx.createAnalyser();
+  A.analyserProg.fftSize = 1024;
+  A.bufProg = new Float32Array(A.analyserProg.fftSize);
+  A.bus.connect(A.master);
+  A.master.connect(A.dest);
+  A.master.connect(A.analyserProg);
+  for (const c of S.cam.values()) collegaAudio(c);
+}
+
+function collegaAudio(c) {
+  if (!A.ctx || c.audio) return;
+  const traccia = c.stream.getAudioTracks()[0];
+  if (!traccia) return;
+  const src = A.ctx.createMediaStreamSource(new MediaStream([traccia]));
+  const gain = A.ctx.createGain();
+  gain.gain.value = 0;
+  const analyser = A.ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  src.connect(analyser);
+  src.connect(gain);
+  gain.connect(A.bus);
+  c.audio = { src, gain, analyser, buf: new Float32Array(analyser.fftSize) };
+}
+
+function livello(analyser, buf) {
+  analyser.getFloatTimeDomainData(buf);
+  let somma = 0;
+  for (let i = 0; i < buf.length; i++) somma += buf[i] * buf[i];
+  const db = 20 * Math.log10(Math.sqrt(somma / buf.length) + 1e-8);
+  return clamp((db + 60) / 60, 0, 1);
+}
+
+function aggiornaAudio(fTrans) {
+  if (!A.ctx) return;
+  const t = A.ctx.currentTime;
+  const au = S.show.audio;
+  const trans = S.show.trans;
+  for (const c of S.cam.values()) {
+    const lv = c.audio ? livello(c.audio.analyser, c.audio.buf) : 0;
+    $('.vu i', c.el).style.width = (lv * 100) + '%';
+    const metro = $(`.canale[data-id="${c.id}"] .metro i`);
+    if (metro) metro.style.height = (lv * 100) + '%';
+    if (!c.audio) continue;
+    const ch = au.canali[c.id] || { fader: 1, muto: false };
+    let quanto = 1;
+    if (au.segue) {
+      if (trans) quanto = c.id === trans.to ? fTrans : (c.id === S.show.program ? 1 - fTrans : 0);
+      else quanto = c.id === S.show.program ? 1 : 0;
+    }
+    c.audio.gain.gain.setTargetAtTime(ch.muto ? 0 : ch.fader * quanto, t, 0.03);
+  }
+  A.master.gain.setTargetAtTime(au.master ?? 1, t, 0.05);
+  const m = $('.canale.master .metro i');
+  if (m) m.style.height = (livello(A.analyserProg, A.bufProg) * 100) + '%';
+}
+
+// ------------------------------------------------------------------ uscita WHIP (solo MOTORE)
+
+async function avviaUscita() {
+  if (!ENGINE || S.uscita) return;
+  S.uscitaStato = 'connessione';
+  const u = S.config.uscita;
+  const kbps = Number(u.bitrate_kbps) || 6000;
+  try {
+    const video = canvasProg.captureStream(Number(u.fps) || 30).getVideoTracks()[0];
+    const audio = A.dest ? A.dest.stream.getAudioTracks()[0] : null;
+    const pc = new RTCPeerConnection();
+    const tv = pc.addTransceiver(video, { direction: 'sendonly' });
+    const ta = audio ? pc.addTransceiver(audio, { direction: 'sendonly' }) : null;
+    if (tv.setCodecPreferences && window.RTCRtpSender && RTCRtpSender.getCapabilities) {
+      const codec = RTCRtpSender.getCapabilities('video').codecs;
+      const h264 = codec.filter((x) => x.mimeType === 'video/H264')
+        .sort((a, b) => (/packetization-mode=1/.test(b.sdpFmtpLine) ? 1 : 0) - (/packetization-mode=1/.test(a.sdpFmtpLine) ? 1 : 0));
+      if (h264.length) tv.setCodecPreferences([...h264, ...codec.filter((x) => x.mimeType !== 'video/H264')]);
+    }
+    await pc.setLocalDescription(await pc.createOffer());
+    await iceCompleto(pc);
+    const offerta = parametriFmtp(pc.localDescription.sdp, 'opus/48000', { stereo: 1, 'sprop-stereo': 1 });
+    const r = await fetch(`${baseWebRTC()}/program/whip`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offerta });
+    if (r.status !== 201 && r.status !== 200) throw new Error('WHIP ' + r.status);
+    await pc.setRemoteDescription({ type: 'answer', sdp: sdpQualita(await r.text(), kbps) });
+    const par = tv.sender.getParameters();
+    if (!par.encodings || !par.encodings.length) par.encodings = [{}];
+    par.encodings[0].maxBitrate = kbps * 1000;
+    par.encodings[0].maxFramerate = Number(u.fps) || 30;
+    par.degradationPreference = 'maintain-resolution';
+    await tv.sender.setParameters(par).catch(() => {});
+    if (ta) { const pa = ta.sender.getParameters(); if (!pa.encodings || !pa.encodings.length) pa.encodings = [{}]; pa.encodings[0].maxBitrate = 128000; await ta.sender.setParameters(pa).catch(() => {}); }
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc !== S.uscita) return;
+      if (pc.connectionState === 'connected') S.uscitaStato = 'attiva';
+      if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+        S.uscitaStato = 'errore';
+        setTimeout(() => { if (S.uscita === pc) { S.uscita = null; avviaUscita(); } }, 3000);
+      }
+    });
+    S.uscita = pc;
+  } catch (e) {
+    S.uscitaStato = 'errore';
+    setTimeout(() => { if (S.uscitaStato === 'errore') avviaUscita(); }, 4000);
+  }
+}
+
+function impostaRisoluzione() {
+  const u = S.config.uscita;
+  canvasProg.width = Number(u.larghezza) || 1920;
+  canvasProg.height = Number(u.altezza) || 1080;
+}
+
+async function avviaMotore() {
+  if (S.avviata) return;
+  S.avviata = true;
+  impostaRisoluzione();
+  try { await avviaAudio(); } catch (e) { console.error('[motore] audio non disponibile:', e); avviso('audio-motore', 'Audio del motore non disponibile: il programma esce senza audio.', 'errore'); }
+  avviaTicker(Number(S.config.uscita.fps) || 30);
+  await avviaUscita();
+}
+
+// ------------------------------------------------------------------ inquadratura (modifica la camera in anteprima)
+
+function aggiornaPannelloInq() {
+  const id = S.show.preview;
+  const c = S.cam.get(id);
+  $('#inq-nome').textContent = c ? c.cfg.nome : '-';
+  if (!id) return;
+  const cr = cropDi(id);
+  $('#inq-zoom').value = cr.zoom;
+  $('#inq-x').value = cr.x;
+  $('#inq-y').value = cr.y;
+  $('#inq-zoom-v').textContent = Number(cr.zoom).toFixed(2) + '×';
+  const preset = pref.preset[id] || [];
+  $$('.preset [data-preset]').forEach((b) => b.classList.toggle('salvato', !!preset[Number(b.dataset.preset)]));
+}
+
+function impostaInq(valori) {
+  const id = S.show.preview;
+  if (!id) return;
+  comando('crop', Object.assign({ cam: id }, valori));
+}
+
+for (const [sel, asse] of [['#inq-zoom', 'zoom'], ['#inq-x', 'x'], ['#inq-y', 'y']]) {
+  $(sel).addEventListener('input', (e) => impostaInq({ [asse]: Number(e.target.value) }));
+}
+$('#inq-totale').addEventListener('click', () => impostaInq({ zoom: 1, x: 0.5, y: 0.5 }));
+$$('.preset [data-preset]').forEach((b) => b.addEventListener('click', () => {
+  const id = S.show.preview;
+  if (!id) return;
+  const n = Number(b.dataset.preset);
+  pref.preset[id] = pref.preset[id] || [];
+  if ($('#inq-memorizza').checked) {
+    pref.preset[id][n] = Object.assign({}, cropDi(id));
+    $('#inq-memorizza').checked = false;
+    salvaPref(); aggiornaPannelloInq();
+  } else if (pref.preset[id][n]) {
+    impostaInq(pref.preset[id][n]);
+  }
+}));
+
+(() => {
+  let trascina = null;
+  canvasAnt.addEventListener('pointerdown', (e) => {
+    if (!S.show.preview) return;
+    trascina = { x: e.clientX, y: e.clientY, inq: Object.assign({}, cropDi(S.show.preview)) };
+    canvasAnt.setPointerCapture(e.pointerId);
+  });
+  canvasAnt.addEventListener('pointermove', (e) => {
+    if (!trascina) return;
+    const z = cropDi(S.show.preview).zoom;
+    const box = canvasAnt.getBoundingClientRect();
+    const dx = (e.clientX - trascina.x) / box.width / z;
+    const dy = (e.clientY - trascina.y) / box.height / z;
+    impostaInq({ x: clamp(trascina.inq.x - dx, 0, 1), y: clamp(trascina.inq.y - dy, 0, 1) });
+  });
+  canvasAnt.addEventListener('pointerup', () => { trascina = null; });
+  canvasAnt.addEventListener('wheel', (e) => {
+    if (!S.show.preview) return;
+    e.preventDefault();
+    impostaInq({ zoom: clamp(cropDi(S.show.preview).zoom * (e.deltaY < 0 ? 1.06 : 1 / 1.06), 1, 3) });
+  }, { passive: false });
+})();
+
+// ------------------------------------------------------------------ comandi regia
+
+$('#btn-cut').addEventListener('click', () => comando('cut'));
+$('#btn-auto').addEventListener('click', () => comando('auto', { durata: Number($('#durata').value) || 500 }));
+$('#durata').value = String(pref.durata);
+$('#durata').addEventListener('change', (e) => comando('durata', { durata: Number(e.target.value) }));
+$('#audio-segue').addEventListener('change', (e) => comando('audio', { segue: e.target.checked }));
+$('#audio-ascolta').checked = pref.ascolta;
+$('#audio-ascolta').addEventListener('change', (e) => {
+  pref.ascolta = e.target.checked; salvaPref();
+  const v = $('#video-programma'); if (v) v.muted = !pref.ascolta;
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!$('#scheda-regia').classList.contains('attiva')) return;
+  const cifra = e.code && e.code.startsWith('Digit') ? Number(e.code.slice(5)) : NaN;
+  if (cifra >= 1 && cifra <= 9) {
+    const c = [...S.cam.values()][cifra - 1];
+    if (c) comando(e.shiftKey ? 'take' : 'preview', { cam: c.id });
+    e.preventDefault();
+  } else if (e.code === 'Space') { comando('cut'); e.preventDefault(); }
+  else if (e.code === 'Enter' || e.code === 'NumpadEnter') { comando('auto', { durata: Number($('#durata').value) || 500 }); e.preventDefault(); }
+});
+
+// REC / DIRETTA (operano sul motore: comandabili da qualsiasi dispositivo)
+$('#btn-rec').addEventListener('click', async () => {
+  const reg = S.stato?.registrazione || {};
+  const attiva = reg.programma || reg.iso;
+  try {
+    if (attiva) await api('/api/registrazione', { programma: false, iso: false });
+    else await api('/api/registrazione', { programma: true, iso: pref.recIso || false });
+    aggiornaStato();
+  } catch (e) { avvisoTemporaneo('Registrazione: ' + e.message); }
+});
+
+let confermaLive = null;
+$('#btn-live').addEventListener('click', async () => {
+  const b = $('#btn-live');
+  const attiva = S.stato?.diretta?.attiva;
+  if (!attiva && !confermaLive) {
+    b.classList.add('conferma'); $('#live-tempo').textContent = '? conferma';
+    confermaLive = setTimeout(() => { confermaLive = null; b.classList.remove('conferma'); $('#live-tempo').textContent = ''; }, 3000);
+    return;
+  }
+  clearTimeout(confermaLive); confermaLive = null; b.classList.remove('conferma');
+  try { await api('/api/diretta', { attiva: !attiva }); aggiornaStato(); }
+  catch (e) { avvisoTemporaneo('Diretta: ' + e.message); }
+});
+
+$$('.schede button').forEach((b) => b.addEventListener('click', () => {
+  $$('.schede button').forEach((x) => x.classList.toggle('attiva', x === b));
+  $$('.scheda').forEach((s) => s.classList.toggle('attiva', s.id === 'scheda-' + b.dataset.scheda));
+  if (b.dataset.scheda === 'uscite') caricaRegistrazioni();
+}));
+
+// ------------------------------------------------------------------ mixer audio
+
+function costruisciMixer() {
+  const box = $('#mixer');
+  if (!box) return;
+  const au = S.show.audio;
+  const canali = [...S.cam.values()].map((c) => {
+    const ch = au.canali[c.id] || { fader: 1, muto: false };
+    return `<div class="canale" data-id="${c.id}"><div class="nome">${esc(c.cfg.nome)}</div><div class="corpo">
+      <input type="range" min="0" max="1.5" step="0.01" value="${ch.fader}" data-fader="${c.id}" aria-label="Volume ${esc(c.cfg.nome)}"><div class="metro"><i></i></div></div>
+      <button data-muto="${c.id}" class="${ch.muto ? 'muto' : ''}">${ch.muto ? 'Muto' : 'On'}</button></div>`;
+  });
+  canali.push(`<div class="canale master" data-id="__master"><div class="nome">Programma</div><div class="corpo">
+    <input type="range" min="0" max="1.5" step="0.01" value="${au.master ?? 1}" data-fader="__master" aria-label="Volume programma"><div class="metro"><i></i></div></div>
+    <button disabled>Master</button></div>`);
+  box.innerHTML = canali.join('');
+}
+
+function sincronizzaMixer() {
+  const au = S.show.audio;
+  for (const el of $$('#mixer [data-fader]')) {
+    if (document.activeElement === el) continue;
+    const id = el.dataset.fader;
+    el.value = id === '__master' ? (au.master ?? 1) : (au.canali[id]?.fader ?? 1);
+  }
+  for (const el of $$('#mixer [data-muto]')) {
+    const m = au.canali[el.dataset.muto]?.muto;
+    el.classList.toggle('muto', !!m); el.textContent = m ? 'Muto' : 'On';
+  }
+  $('#audio-segue').checked = au.segue;
+}
+
+$('#mixer').addEventListener('input', (e) => {
+  const id = e.target.dataset.fader;
+  if (!id) return;
+  if (id === '__master') comando('audio', { master: Number(e.target.value) });
+  else comando('audio', { cam: id, fader: Number(e.target.value) });
+});
+$('#mixer').addEventListener('click', (e) => {
+  const id = e.target.dataset.muto;
+  if (!id) return;
+  const m = !(S.show.audio.canali[id]?.muto);
+  comando('audio', { cam: id, muto: m });
+});
+
+// ------------------------------------------------------------------ scheda Camere
+
+function ipServer() {
+  const ip = S.stato?.ip || [];
+  const h = location.hostname;
+  if (h && h !== 'localhost' && h !== '127.0.0.1') return h;
+  return ip[0] || h;
+}
+function rigaCopia(etichetta, valore) {
+  return `<div><div class="nota">${etichetta}</div><div class="copia"><code title="${esc(valore)}">${esc(valore)}</code><button type="button" data-copia="${esc(valore)}">Copia</button></div></div>`;
+}
+function disegnaElencoCamere() {
+  const ip = ipServer();
+  const porte = S.stato?.porte || { rtmp: 1935, srt: 8890 };
+  const tutti = S.stato?.ip || [];
+  $('#nota-ip').innerHTML = tutti.length > 1
+    ? `Questo motore ha più indirizzi (${tutti.map(esc).join(', ')}): usa quello della rete delle camere.`
+    : `Indirizzo del motore: <b>${esc(ip)}</b>`;
+  $('#elenco-camere').innerHTML = S.config.camere.map((c, i) => `
+    <div class="camera" data-i="${i}">
+      <label>Nome <input type="text" data-campo="nome" value="${esc(c.nome)}"></label>
+      <label>IP della camera (facoltativo) <input type="text" data-campo="ip" value="${esc(c.ip)}" placeholder="192.168.1.50"></label>
+      <label>Come arriva il video
+        <select data-campo="modo">
+          <option value="invio" ${c.modo !== 'prelievo' ? 'selected' : ''}>La camera invia (RTMP o SRT)</option>
+          <option value="prelievo" ${c.modo === 'prelievo' ? 'selected' : ''}>Lo prendo io da un indirizzo</option>
+        </select>
+      </label>
+      <div><div class="stato-cam" data-stato="${esc(c.id)}">-</div><button type="button" data-rimuovi="${i}">Rimuovi</button></div>
+      <div class="indirizzi">
+        ${c.modo === 'prelievo'
+          ? `<label>Indirizzo da cui prendere il video <input type="text" data-campo="url_prelievo" value="${esc(c.url_prelievo)}" placeholder="srt://192.168.1.50:9710"></label>`
+          : rigaCopia('RTMP: server', `rtmp://${ip}:${porte.rtmp}/live`) + rigaCopia('RTMP: chiave', c.id)
+            + rigaCopia('SRT: indirizzo completo', `srt://${ip}:${porte.srt}?streamid=publish:live/${c.id}`)}
+      </div>
+    </div>`).join('');
+  aggiornaStatoCamere();
+}
+function leggiElencoCamere() {
+  return $$('#elenco-camere .camera').map((riga) => {
+    const i = Number(riga.dataset.i);
+    const c = Object.assign({}, S.config.camere[i]);
+    $$('[data-campo]', riga).forEach((el) => { c[el.dataset.campo] = el.value.trim(); });
+    return c;
+  });
+}
+$('#elenco-camere').addEventListener('click', (e) => {
+  const copia = e.target.dataset.copia;
+  if (copia !== undefined) {
+    navigator.clipboard?.writeText(copia).then(() => { e.target.textContent = 'Copiato'; setTimeout(() => { e.target.textContent = 'Copia'; }, 1200); })
+      .catch(() => window.prompt('Copia questo indirizzo:', copia));
+  }
+  const rim = e.target.dataset.rimuovi;
+  if (rim !== undefined) { S.config.camere = leggiElencoCamere(); S.config.camere.splice(Number(rim), 1); disegnaElencoCamere(); }
+});
+$('#elenco-camere').addEventListener('change', (e) => {
+  if (e.target.dataset.campo === 'modo') { S.config.camere = leggiElencoCamere(); disegnaElencoCamere(); }
+});
+$('#cam-aggiungi').addEventListener('click', () => {
+  S.config.camere = leggiElencoCamere();
+  let n = S.config.camere.length + 1;
+  while (S.config.camere.some((c) => c.id === 'cam' + n)) n++;
+  S.config.camere.push({ id: 'cam' + n, nome: 'Mevo ' + n, ip: '', modo: 'invio', url_prelievo: '' });
+  disegnaElencoCamere();
+});
+$('#cam-salva').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/config', { camere: leggiElencoCamere() });
+    S.config = r.config; ricostruisciCamere(); disegnaElencoCamere();
+    avvisoTemporaneo('Camere salvate.' + (r.media_riavviato ? ' Il motore video si sta riavviando.' : ''), '');
+  } catch (e) { avvisoTemporaneo('Salvataggio: ' + e.message); }
+});
+function aggiornaStatoCamere() {
+  for (const st of S.stato?.camere || []) {
+    const el = $(`[data-stato="${st.id}"]`);
+    if (!el) continue;
+    el.classList.toggle('ok', st.pronta);
+    el.textContent = st.pronta ? `In onda · ${st.tracce.join(', ')} · ${st.kbps} kbps` : 'Nessun segnale';
+  }
+}
+
+// ------------------------------------------------------------------ scheda Uscite
+
+function disegnaUscite() {
+  const u = S.config.uscita;
+  $('#out-ris').value = `${u.larghezza}x${u.altezza}`;
+  $('#out-fps').value = String(u.fps);
+  $('#out-kbps').value = u.bitrate_kbps;
+  $('#dir-url').value = S.config.diretta.url || '';
+  $('#dir-chiave').value = S.config.diretta.chiave || '';
+  $('#opt-audio').checked = !!S.config.audio_per_browser;
+  $('#opt-video').checked = !!S.config.transcodifica_video;
+  $('#rec-programma').checked = true;
+  $('#rec-iso').checked = !!pref.recIso;
+}
+$('#rec-iso').addEventListener('change', (e) => { pref.recIso = e.target.checked; salvaPref(); });
+$('#out-salva').addEventListener('click', async () => {
+  const [w, h] = $('#out-ris').value.split('x').map(Number);
+  const nuova = {
+    uscita: { larghezza: w, altezza: h, fps: Number($('#out-fps').value), bitrate_kbps: Number($('#out-kbps').value) || 6000 },
+    diretta: { url: $('#dir-url').value.trim(), chiave: $('#dir-chiave').value.trim() },
+    audio_per_browser: $('#opt-audio').checked, transcodifica_video: $('#opt-video').checked,
+  };
+  try {
+    const r = await api('/api/config', nuova);
+    const cambiaUscita = JSON.stringify(r.config.uscita) !== JSON.stringify(S.config.uscita);
+    S.config = r.config;
+    if (ENGINE && S.avviata && cambiaUscita) { impostaRisoluzione(); avviaTicker(Number(S.config.uscita.fps) || 30); if (S.uscita) { S.uscita.close(); S.uscita = null; } await avviaUscita(); }
+    avvisoTemporaneo('Impostazioni salvate.' + (r.media_riavviato ? ' Il motore video si sta riavviando.' : ''), '');
+  } catch (e) { avvisoTemporaneo('Salvataggio: ' + e.message); }
+});
+async function caricaRegistrazioni() {
+  try {
+    const r = await api('/api/registrazioni');
+    $('#rec-elenco').innerHTML = r.file.length
+      ? `<table class="tabella"><tr><th>File</th><th>MB</th><th>Data</th></tr>${r.file.map((f) =>
+        `<tr><td><a href="/registrazioni/${f.file.split('/').map(encodeURIComponent).join('/')}">${esc(f.file)}</a></td><td>${f.mb}</td><td class="piccolo">${esc(f.data)}</td></tr>`).join('')}</table>`
+      : '<p class="nota">Nessuna registrazione.</p>';
+  } catch (e) { $('#rec-elenco').textContent = e.message; }
+}
+$('#rec-aggiorna').addEventListener('click', caricaRegistrazioni);
+$('#rec-apri').addEventListener('click', () => api('/api/apri-registrazioni', {}).catch((e) => avvisoTemporaneo(e.message)));
+$('#opt-riavvia').addEventListener('click', () => api('/api/riavvia-media', {}).then(() => avvisoTemporaneo('Motore video riavviato.', '')).catch((e) => avvisoTemporaneo(e.message)));
+$('#opt-log').addEventListener('click', async () => {
+  const pre = $('#log-media');
+  pre.hidden = !pre.hidden;
+  if (!pre.hidden) { const r = await api('/api/log'); pre.textContent = r.mediamtx.join('\n') + (r.diretta.length ? '\n--- diretta ---\n' + r.diretta.join('\n') : ''); pre.scrollTop = pre.scrollHeight; }
+});
+
+// ------------------------------------------------------------------ scheda Scansione
+
+let pollScan = null;
+$('#scan-avvia').addEventListener('click', async () => {
+  const ip = $('#scan-ip').value.split(/[,\s]+/).filter(Boolean);
+  try {
+    await api('/api/scansione', { ip_camere: ip, approfondita: $('#scan-approfondita').checked });
+    $('#scan-avvia').disabled = true; $('#scan-scarica').hidden = true;
+    clearInterval(pollScan); pollScan = setInterval(aggiornaScansione, 1000);
+  } catch (e) { avvisoTemporaneo('Scansione: ' + e.message); }
+});
+async function aggiornaScansione() {
+  const r = await api('/api/scansione').catch(() => null);
+  if (!r) return;
+  $('#scan-barra').style.width = r.progresso + '%';
+  $('#scan-fase').textContent = r.fase || '';
+  $('#scan-log').textContent = (r.log || []).join('\n');
+  if (r.stato !== 'in corso') { clearInterval(pollScan); $('#scan-avvia').disabled = false; if (r.report) mostraReport(r.report); }
+}
+function mostraReport(rep) {
+  $('#scan-scarica').hidden = false; $('#scan-risultati').hidden = false;
+  const righe = (rep.host || []).map((h) => `<tr class="${h.sembra_mevo ? 'mevo' : ''}">
+    <td>${esc(h.ip)}${h.e_questo_computer ? ' <span class="nota">(motore)</span>' : ''}</td>
+    <td class="piccolo">${esc(h.mac || '')}</td><td>${(h.nomi || []).map(esc).join('<br>')}</td>
+    <td>${(h.porte_aperte || []).join(', ')}</td><td>${h.sembra_mevo ? '<b>probabile Mevo</b>' : ''}</td></tr>`).join('');
+  $('#scan-host').innerHTML = `<table class="tabella"><tr><th>IP</th><th>MAC</th><th>Nomi</th><th>Porte TCP aperte</th><th></th></tr>${righe || '<tr><td colspan="5">Nessun dispositivo.</td></tr>'}</table>`;
+  const servizi = rep.mdns?.servizi || [];
+  $('#scan-mdns').innerHTML = servizi.length
+    ? `<table class="tabella"><tr><th>Tipo</th><th>Istanza</th><th>IP:porta</th><th>TXT</th></tr>${servizi.map((s) =>
+      `<tr><td>${esc(s.tipo)}</td><td>${esc(s.istanza)}</td><td>${esc((s.ip || []).join(', '))}:${esc(s.porta ?? '')}</td><td class="piccolo">${(s.txt || []).map(esc).join('<br>')}</td></tr>`).join('')}</table>`
+    : '<p class="nota">Nessun servizio Bonjour trovato.</p>';
+}
+
+// ------------------------------------------------------------------ stato periodico + show
+
+async function aggiornaStato() {
+  let st;
+  const q = new URLSearchParams({ me: MIO_ID, nome: nomeDispositivo(), attivo: ENGINE ? '1' : '0' });
+  if (S.prendiControllo) { q.set('prendi', '1'); S.prendiControllo = false; }
+  try { st = await api('/api/stato?' + q.toString()); }
+  catch (e) { avviso('server', 'Il motore non risponde. È ancora acceso sul Mac?', 'errore'); return; }
+  avviso('server', '');
+  S.stato = st;
+
+  $('#spia-media').className = 'spia ' + (st.mediamtx.api ? 'ok' : 'ko');
+  $('#spia-ffmpeg').className = 'spia ' + (st.ffmpeg ? 'ok' : 'attesa');
+  const usc = st.programma.pronto ? 'ok' : 'attesa';
+  $('#spia-uscita').className = 'spia ' + usc;
+
+  avviso('mediamtx', st.mediamtx.errore ? esc(st.mediamtx.errore) : (!st.mediamtx.attivo ? 'Il motore video (MediaMTX) non è attivo.' : ''), 'errore');
+  avviso('ffmpeg', st.ffmpeg ? '' : 'ffmpeg non trovato sul motore: niente audio nel browser e niente diretta.');
+  avviso('diretta', st.diretta.errore ? esc(st.diretta.errore) : '', 'errore');
+  if (st.motore && st.motore.errore) avviso('motore', 'Motore: ' + esc(st.motore.errore), 'errore');
+  else if (!ENGINE && !st.programma.pronto) avviso('motore', 'Il motore non sta ancora producendo il programma. Controlla che sia acceso e abbia le camere.');
+  else avviso('motore', '');
+  avviso('prog-audio', (st.programma.pronto && !st.programma.audio) ? 'Il programma esce senza audio: il motore non riesce a produrlo. Tieni aperta la finestra del motore sul Mac e verifica ffmpeg.' : '', 'errore');
+
+  const reg = st.registrazione;
+  const recAttiva = reg.programma || reg.iso;
+  $('#btn-rec').classList.toggle('attivo', recAttiva);
+  $('#rec-tempo').textContent = recAttiva ? durata(reg.da_secondi) : '';
+  const live = st.diretta.attiva;
+  $('#btn-live').classList.toggle('attivo', live);
+  if (!confermaLive) $('#live-tempo').textContent = live ? durata(st.diretta.da_secondi) : '';
+
+  for (const s of st.camere) {
+    const c = S.cam.get(s.id);
+    if (!c) continue;
+    $('.kbps', c.el).textContent = s.pronta ? `${s.kbps} kbps` : 'offline';
+    $('.attesa', c.el).textContent = s.pronta ? 'Collegamento…' : 'In attesa del segnale.';
+  }
+  aggiornaStatoCamere();
+  gestisciConnessioni();
+  if (!ENGINE) connettiProgramma();
+}
+
+async function aggiornaShow() {
+  try {
+    const st = await api('/api/show');
+    if (st.seq !== S.show.seq) applicaShow(st);
+    else { S.show.trans = st.trans; S.show.program = st.program; S.show.preview = st.preview; }
+  } catch (e) { /* riprovo */ }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (ENGINE) return;
+});
+
+// ------------------------------------------------------------------ avvio
+
+(async function inizio() {
+  try { S.config = await api('/api/config'); }
+  catch (e) { avviso('server', 'Impossibile leggere la configurazione dal motore.', 'errore'); return; }
+
+  // Il telecomando non ha nulla da "avviare": nasconde l'overlay.
+  const avvioEl = $('#avvio');
+  if (avvioEl) avvioEl.classList.add('nascosto');
+
+  applicaShow(await api('/api/show').catch(() => SHOW0));
+  ricostruisciCamere();
+  await aggiornaStato();
+  disegnaElencoCamere();
+  disegnaUscite();
+  avviaTicker(30);  // ciclo di disegno (anteprima locale; nel motore anche il programma)
+
+  if (ENGINE) await avviaMotore();
+  else { const v = $('#video-programma'); if (v) { v.hidden = false; v.muted = !pref.ascolta; } }
+
+  setInterval(aggiornaStato, 1000);
+  setInterval(aggiornaShow, 250);
+  const r = await api('/api/scansione').catch(() => null);
+  if (r && r.report) mostraReport(r.report);
+  if (r && r.stato === 'in corso') { $('#scan-avvia').disabled = true; pollScan = setInterval(aggiornaScansione, 1000); }
+})();

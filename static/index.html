@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mevo Regia</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="barra">
+  <div class="marchio">Mevo <b>Regia</b></div>
+  <nav class="schede" aria-label="Sezioni">
+    <button data-scheda="regia" class="attiva">Regia</button>
+    <button data-scheda="camere">Camere</button>
+    <button data-scheda="uscite">Uscite</button>
+    <button data-scheda="scansione">Scansione rete</button>
+  </nav>
+  <div class="spie">
+    <span id="spia-media" class="spia" title="Server video MediaMTX">Video</span>
+    <span id="spia-ffmpeg" class="spia" title="ffmpeg: audio nel browser e diretta">ffmpeg</span>
+    <span id="spia-uscita" class="spia" title="Programma inviato al server">Uscita</span>
+  </div>
+  <div class="azioni">
+    <button id="btn-rec" class="btn-rec" title="Avvia/ferma la registrazione">● REC <span id="rec-tempo"></span></button>
+    <button id="btn-live" class="btn-live" title="Avvia/ferma la diretta">DIRETTA <span id="live-tempo"></span></button>
+  </div>
+</header>
+
+<div id="avvisi" class="avvisi" aria-live="polite"></div>
+
+<main>
+  <!-- REGIA -->
+  <section id="scheda-regia" class="scheda attiva">
+    <div id="avvio" class="avvio">
+      <div>
+        <button id="btn-avvia" class="grande">Avvia la regia</button>
+        <p>Serve un clic per attivare audio e uscita nel browser. Tieni questa scheda in primo piano mentre sei in onda.</p>
+      </div>
+    </div>
+
+    <div class="monitor-riga">
+      <div class="monitor anteprima">
+        <div class="etichetta"><span>ANTEPRIMA</span> <b id="nome-anteprima">-</b></div>
+        <div class="schermo"><canvas id="canvas-anteprima" width="960" height="540"></canvas></div>
+      </div>
+      <div class="transizioni">
+        <button id="btn-cut" class="tasto-cut">TAGLIO<small>Spazio</small></button>
+        <button id="btn-auto" class="tasto-auto">AUTO<small>Invio</small></button>
+        <label>Durata
+          <select id="durata">
+            <option value="250">0,25 s</option>
+            <option value="500" selected>0,5 s</option>
+            <option value="1000">1 s</option>
+            <option value="2000">2 s</option>
+          </select>
+        </label>
+        <div class="barra-trans"><i id="barra-trans"></i></div>
+      </div>
+      <div class="monitor programma">
+        <div class="etichetta"><span>PROGRAMMA</span> <b id="nome-programma">-</b></div>
+        <div class="schermo">
+          <canvas id="canvas-programma" width="1920" height="1080"></canvas>
+          <video id="video-programma" muted playsinline autoplay hidden></video>
+        </div>
+      </div>
+    </div>
+
+    <div id="multiview" class="multiview"></div>
+
+    <div class="pannelli">
+      <div class="pannello">
+        <h3>Inquadratura <b id="inq-nome">-</b></h3>
+        <p class="nota">Zoom e spostamento digitali sulla camera in anteprima. I movimenti sono morbidi, come una testa motorizzata.</p>
+        <label class="cursore">Zoom <input type="range" id="inq-zoom" min="1" max="3" step="0.01" value="1"><output id="inq-zoom-v">1.00×</output></label>
+        <label class="cursore">Orizzontale <input type="range" id="inq-x" min="0" max="1" step="0.001" value="0.5"></label>
+        <label class="cursore">Verticale <input type="range" id="inq-y" min="0" max="1" step="0.001" value="0.5"></label>
+        <div class="preset">
+          <button id="inq-totale">Totale</button>
+          <button data-preset="0">P1</button>
+          <button data-preset="1">P2</button>
+          <button data-preset="2">P3</button>
+          <label class="memorizza"><input type="checkbox" id="inq-memorizza"> Memorizza</label>
+        </div>
+        <p class="nota">Per salvare un preset: spunta "Memorizza" e premi P1, P2 o P3. Puoi anche trascinare sull'anteprima per spostare l'inquadratura e usare la rotellina per lo zoom.</p>
+      </div>
+      <div class="pannello">
+        <h3>Audio</h3>
+        <label class="spunta"><input type="checkbox" id="audio-segue" checked> L'audio segue il video</label>
+        <label class="spunta"><input type="checkbox" id="audio-ascolta"> Ascolta il programma da questo computer</label>
+        <div id="mixer" class="mixer"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CAMERE -->
+  <section id="scheda-camere" class="scheda">
+    <div class="pannello">
+      <h3>Come portare il video delle Mevo qui</h3>
+      <ol class="guida">
+        <li>Questo computer e le camere devono stare sulla stessa rete.</li>
+        <li>Per ogni camera, nell'app Mevo scegli la diretta verso un <b>server RTMP personalizzato</b> (oppure l'uscita <b>SRT</b>) e incolla gli indirizzi qui sotto.</li>
+        <li>Avvia lo stream dall'app: in pochi secondi la camera compare nella regia.</li>
+      </ol>
+      <p class="nota" id="nota-ip"></p>
+    </div>
+    <div class="pannello">
+      <h3>Camere</h3>
+      <div id="elenco-camere" class="elenco-camere"></div>
+      <div class="riga-pulsanti">
+        <button id="cam-aggiungi">+ Aggiungi camera</button>
+        <button id="cam-salva" class="primario">Salva</button>
+        <span class="nota">Salvare riavvia il server video per qualche secondo.</span>
+      </div>
+    </div>
+    <div class="pannello">
+      <h3>Comandi diretti della camera</h3>
+      <p class="nota">Zoom e inquadratura nativi, esposizione, colore, audio e avvio dello stream senza l'app: arrivano appena ricaviamo il protocollo delle Mevo dall'analisi di Mevo Studio. Intanto usa la scheda <b>Scansione rete</b> e mandami il report.</p>
+    </div>
+  </section>
+
+  <!-- USCITE -->
+  <section id="scheda-uscite" class="scheda">
+    <div class="griglia-2">
+      <div class="pannello">
+        <h3>Programma</h3>
+        <label>Risoluzione
+          <select id="out-ris">
+            <option value="1920x1080">1920 × 1080 (Full HD)</option>
+            <option value="1280x720">1280 × 720 (HD)</option>
+          </select>
+        </label>
+        <label>Fotogrammi al secondo
+          <select id="out-fps"><option>25</option><option>30</option><option>50</option><option>60</option></select>
+        </label>
+        <label>Bitrate video (kbps) <input type="number" id="out-kbps" min="1000" max="20000" step="500"></label>
+      </div>
+      <div class="pannello">
+        <h3>Diretta</h3>
+        <label>Indirizzo server (RTMP o SRT) <input type="text" id="dir-url" placeholder="rtmp://a.rtmp.youtube.com/live2"></label>
+        <label>Chiave di streaming <input type="password" id="dir-chiave" autocomplete="off"></label>
+        <p class="nota">La chiave resta salvata solo su questo computer. La diretta usa ffmpeg e l'encoder hardware del Mac.</p>
+        <div id="dir-log" class="log piccolo"></div>
+      </div>
+      <div class="pannello">
+        <h3>Registrazione</h3>
+        <label class="spunta"><input type="checkbox" id="rec-programma" checked> Registra il programma</label>
+        <label class="spunta"><input type="checkbox" id="rec-iso"> Registra anche ogni camera separatamente (ISO)</label>
+        <p class="nota">File MP4 frammentati: restano leggibili anche se il computer si spegne di colpo.</p>
+        <div class="riga-pulsanti"><button id="rec-apri">Apri la cartella</button><button id="rec-aggiorna">Aggiorna elenco</button></div>
+        <div id="rec-elenco" class="elenco-file"></div>
+      </div>
+      <div class="pannello">
+        <h3>Opzioni avanzate</h3>
+        <label class="spunta"><input type="checkbox" id="opt-audio"> Converti l'audio delle camere per il browser (serve ffmpeg)</label>
+        <label class="spunta"><input type="checkbox" id="opt-video"> Ricodifica anche il video (solo se le anteprime scattano)</label>
+        <div class="riga-pulsanti"><button id="opt-riavvia">Riavvia server video</button><button id="opt-log">Mostra log</button></div>
+        <pre id="log-media" class="log" hidden></pre>
+      </div>
+    </div>
+    <div class="riga-pulsanti"><button id="out-salva" class="primario">Salva le impostazioni</button></div>
+  </section>
+
+  <!-- SCANSIONE -->
+  <section id="scheda-scansione" class="scheda">
+    <div class="pannello">
+      <h3>Scansione della rete</h3>
+      <p class="nota">Cerca le Mevo sulla rete a cui è collegato questo computer e registra che servizi espongono. Il report serve per ricavare i comandi delle camere: scaricalo e portalo sul PC di analisi.</p>
+      <label>IP delle camere, se li conosci (separati da virgola) <input type="text" id="scan-ip" placeholder="192.168.1.50, 192.168.1.51"></label>
+      <label class="spunta"><input type="checkbox" id="scan-approfondita" checked> Scansione completa delle porte delle camere (circa 1 minuto per camera)</label>
+      <div class="riga-pulsanti">
+        <button id="scan-avvia" class="primario">Avvia scansione</button>
+        <a id="scan-scarica" class="bottone" href="/api/scansione/report" hidden>Scarica il report</a>
+      </div>
+      <div class="progresso"><i id="scan-barra"></i></div>
+      <div id="scan-fase" class="nota"></div>
+      <pre id="scan-log" class="log piccolo"></pre>
+    </div>
+    <div class="pannello" id="scan-risultati" hidden>
+      <h3>Dispositivi trovati</h3>
+      <div id="scan-host"></div>
+      <h3>Servizi Bonjour</h3>
+      <div id="scan-mdns"></div>
+    </div>
+  </section>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

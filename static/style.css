@@ -314,3 +314,16 @@ body.modo-controllo #canvas-programma { display: none; }
   .segmentato button { padding: 10px 16px; }
   .striscia { grid-auto-columns: minmax(200px, 1fr); }
 }
+
+/* Scene / Grafiche / Auto-regia */
+.scene-lista { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.scena { display: inline-flex; align-items: stretch; border: 1px solid var(--bordo); border-radius: 8px; overflow: hidden; background: var(--pannello-2); }
+.scena.attiva { border-color: var(--rosso); }
+.scena-nome { background: transparent; border: none; border-radius: 0; padding: 8px 12px; color: var(--testo); font-weight: 600; }
+.scena-x { background: transparent; border: none; border-left: 1px solid var(--bordo); border-radius: 0; color: var(--tenue); padding: 0 10px; }
+.scena-x:hover { color: var(--rosso); }
+.pannello-largo { grid-column: 1 / -1; }
+.grafiche-griglia { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+.grafiche-griglia input[type=text] { margin-top: 6px; }
+.grafiche-griglia .cursore { grid-template-columns: auto 1fr auto; gap: 8px; }
+#auto-modo { margin: 8px 0; }

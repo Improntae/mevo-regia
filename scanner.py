@@ -35,7 +35,7 @@ PORTE_RAPIDE = [
 # "_ls-cameraman._tcp" e' il servizio di controllo delle Mevo (da Mevo Studio 4.3.2,
 # JmDnsBrowser.MEVO_SERVICE_TYPE); vedi docs/protocollo.md.
 TIPI_MDNS_NOTI = [
-    "_ls-cameraman._tcp", "_mevo._tcp", "_mevo._udp", "_livestream._tcp",
+    "_ls-cameraman._tcp", "_mevo-studio._tcp", "_mevo._tcp", "_mevo._udp", "_livestream._tcp",
     "_logitech._tcp", "_ndi._tcp", "_rtsp._tcp", "_rtmp._tcp", "_srt._udp",
     "_http._tcp", "_https._tcp", "_ssh._tcp", "_device-info._tcp", "_hap._tcp",
     "_airplay._tcp", "_raop._tcp", "_googlecast._tcp", "_workstation._tcp",

@@ -284,6 +284,7 @@ function applicaShow(st) {
   aggiornaSelezione();
   aggiornaPannelloInq();
   sincronizzaMixer();
+  sincronizzaExtra();
 }
 
 // Comando ottimistico: applico subito in locale (reattivita') e invio al server.
@@ -417,11 +418,91 @@ function fotogramma() {
       }
       $('#barra-trans').style.width = '0';
     }
+    disegnaGrafiche(ctxProg, W, H);
     aggiornaAudio(t ? f : 1);
+    autoDirettore();  // guidato dal ciclo di disegno: immune al rallentamento dei timer in background
   } else {
     // Telecomando: il programma e' il video WHEP; qui aggiorna solo i ritagli delle tile.
     const t = S.show.trans;
     $('#barra-trans').style.width = t ? (fattoreTrans() * 100) + '%' : '0';
+  }
+}
+
+// ---- grafiche sovrimpresse sul programma (disegnate dal motore) ----
+function _rettArr(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function _testoCentrato(ctx, testo, cx, cy, dim, colore) {
+  ctx.fillStyle = colore; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = '700 ' + dim + 'px -apple-system, "Segoe UI", Roboto, sans-serif';
+  for (const [i, riga] of String(testo).split('\n').entries()) ctx.fillText(riga, cx, cy + i * dim * 1.2);
+}
+function disegnaGrafiche(ctx, W, H) {
+  const g = S.show.grafica || {};
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  if (g.cartello && g.cartello.visibile) {
+    ctx.fillStyle = '#0a0c10'; ctx.fillRect(0, 0, W, H);
+    _testoCentrato(ctx, g.cartello.testo || '', W / 2, H / 2, Math.round(H / 14), '#fff');
+  }
+  if (g.countdown && g.countdown.visibile) {
+    const resto = Math.max(0, (g.countdown.fine || 0) - Date.now() / 1000);
+    const txt = String(Math.floor(resto / 60)).padStart(2, '0') + ':' + String(Math.floor(resto % 60)).padStart(2, '0');
+    const w = W * 0.3, h = H * 0.2, x = (W - w) / 2, y = (H - h) / 2;
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; _rettArr(ctx, x, y, w, h, 18); ctx.fill();
+    _testoCentrato(ctx, txt, W / 2, H / 2, Math.round(H / 7), '#fff');
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+  if (g.lower && g.lower.visibile && (g.lower.riga1 || g.lower.riga2)) {
+    const bx = Math.round(W * 0.05), bh = Math.round(H * (g.lower.riga2 ? 0.16 : 0.1));
+    const by = H - bh - Math.round(H * 0.07), bw = Math.round(W * 0.62);
+    ctx.fillStyle = 'rgba(12,14,16,.82)'; _rettArr(ctx, bx, by, bw, bh, 10); ctx.fill();
+    ctx.fillStyle = '#4f8cff'; ctx.fillRect(bx, by, Math.round(W * 0.008), bh);
+    const px = bx + Math.round(W * 0.025);
+    ctx.fillStyle = '#fff'; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+    ctx.font = '700 ' + Math.round(bh * 0.4) + 'px -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(g.lower.riga1 || '', px, by + bh * (g.lower.riga2 ? 0.44 : 0.64));
+    if (g.lower.riga2) {
+      ctx.fillStyle = '#c7cdd8'; ctx.font = '400 ' + Math.round(bh * 0.28) + 'px -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText(g.lower.riga2, px, by + bh * 0.82);
+    }
+  }
+  if (g.logo && g.logo.visibile && g.logo.testo) {
+    ctx.font = '700 ' + Math.round(H * 0.035) + 'px -apple-system, "Segoe UI", sans-serif';
+    ctx.textAlign = 'right'; ctx.textBaseline = 'top';
+    const tw = ctx.measureText(g.logo.testo).width, pad = Math.round(H * 0.018);
+    const x = W - Math.round(W * 0.03), y = Math.round(H * 0.04);
+    ctx.fillStyle = 'rgba(0,0,0,.5)'; _rettArr(ctx, x - tw - pad * 2, y - pad, tw + pad * 2, Math.round(H * 0.035) + pad * 2, 8); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.fillText(g.logo.testo, x - pad, y);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+}
+
+// ---- auto-regia (solo motore): cambia camera da solo, a tempo o sull'audio ----
+const _auto = { ultimo: 0 };
+function autoDirettore() {
+  if (!ENGINE) return;
+  const a = S.show.auto;
+  if (!a || !a.attivo) return;
+  // Camere con video effettivo (locale, non dipende dal poll di stato che in background rallenta).
+  const pronte = [...S.cam.values()].filter((c) => c.video && c.video.readyState >= 2 && c.video.videoWidth > 0);
+  if (pronte.length < 2 || S.show.trans) return;
+  const ora = Date.now() / 1000;
+  if (a.modo === 'audio') {
+    if (ora - _auto.ultimo < 2.5) return;
+    let best = null, bestLv = -1;
+    for (const c of pronte) { const lv = c.audio ? livello(c.audio.analyser, c.audio.buf) : 0; if (lv > bestLv) { bestLv = lv; best = c; } }
+    if (best && best.id !== S.show.program && bestLv > 0.12) { comando('take', { cam: best.id, auto: true }); _auto.ultimo = ora; }
+  } else {
+    if (ora - _auto.ultimo < (a.intervallo || 8)) return;
+    const idx = pronte.findIndex((c) => c.id === S.show.program);
+    const next = pronte[(idx + 1) % pronte.length];
+    if (next) { comando('take', { cam: next.id, auto: true }); _auto.ultimo = ora; }
   }
 }
 
@@ -748,6 +829,64 @@ $('#mixer').addEventListener('click', (e) => {
   comando('audio', { cam: id, muto: m });
 });
 
+// ------------------------------------------------------------------ Scene, Grafiche, Auto-regia
+
+function sincronizzaExtra() {
+  // Scene
+  const scene = S.show.scene || [];
+  const prog = inOnda();
+  $('#scene-lista').innerHTML = scene.length
+    ? scene.map((sc) => `<div class="scena ${sc.cam === prog ? 'attiva' : ''}" data-id="${sc.id}">
+        <button class="scena-nome" data-applica="${sc.id}">${esc(sc.nome)}</button>
+        <button class="scena-x" data-elimina="${sc.id}" title="Elimina">×</button></div>`).join('')
+    : '<p class="nota">Nessuna scena. Imposta camera e inquadratura come vuoi, poi "Salva scena attuale".</p>';
+  // Auto
+  const a = S.show.auto || {};
+  if (document.activeElement !== $('#auto-on')) $('#auto-on').checked = !!a.attivo;
+  $$('#auto-modo [data-modo]').forEach((b) => b.classList.toggle('attivo', b.dataset.modo === (a.modo || 'tempo')));
+  $('#auto-int-riga').style.display = (a.modo === 'audio') ? 'none' : '';
+  if (document.activeElement !== $('#auto-intervallo')) { $('#auto-intervallo').value = a.intervallo || 8; $('#auto-int-v').textContent = (a.intervallo || 8) + ' s'; }
+  // Grafiche
+  const g = S.show.grafica || {};
+  const sinc = (idEl, val) => { const el = $(idEl); if (el && document.activeElement !== el) el.value = val || ''; };
+  const sincCk = (idEl, val) => { const el = $(idEl); if (el) el.checked = !!val; };
+  sincCk('#g-lower-on', g.lower?.visibile); sinc('#g-lower1', g.lower?.riga1); sinc('#g-lower2', g.lower?.riga2);
+  sincCk('#g-logo-on', g.logo?.visibile); sinc('#g-logo-testo', g.logo?.testo);
+  sincCk('#g-cd-on', g.countdown?.visibile);
+  sincCk('#g-cartello-on', g.cartello?.visibile); sinc('#g-cartello-testo', g.cartello?.testo);
+}
+
+// Scene
+$('#scena-salva').addEventListener('click', () => {
+  const nome = window.prompt('Nome della scena:', 'Scena ' + ((S.show.scene?.length || 0) + 1));
+  if (nome !== null) comando('scene_salva', { nome });
+});
+$('#scene-lista').addEventListener('click', (e) => {
+  const ap = e.target.dataset.applica, el = e.target.dataset.elimina;
+  if (ap !== undefined) comando('scene_applica', { id: Number(ap) });
+  else if (el !== undefined) comando('scene_elimina', { id: Number(el) });
+});
+
+// Auto-regia
+$('#auto-on').addEventListener('change', (e) => comando('autoregia', { attivo: e.target.checked }));
+$$('#auto-modo [data-modo]').forEach((b) => b.addEventListener('click', () => comando('autoregia', { modo: b.dataset.modo })));
+$('#auto-intervallo').addEventListener('input', (e) => { $('#auto-int-v').textContent = e.target.value + ' s'; comando('autoregia', { intervallo: Number(e.target.value) }); });
+
+// Grafiche
+$('#g-lower-on').addEventListener('change', (e) => comando('grafica', { sezione: 'lower', visibile: e.target.checked }));
+for (const [id, campo] of [['#g-lower1', 'riga1'], ['#g-lower2', 'riga2']]) {
+  $(id).addEventListener('input', (e) => comando('grafica', { sezione: 'lower', [campo]: e.target.value }));
+}
+$('#g-logo-on').addEventListener('change', (e) => comando('grafica', { sezione: 'logo', visibile: e.target.checked }));
+$('#g-logo-testo').addEventListener('input', (e) => comando('grafica', { sezione: 'logo', testo: e.target.value }));
+$('#g-cartello-on').addEventListener('change', (e) => comando('grafica', { sezione: 'cartello', visibile: e.target.checked }));
+$('#g-cartello-testo').addEventListener('input', (e) => comando('grafica', { sezione: 'cartello', testo: e.target.value }));
+$('#g-cd-on').addEventListener('change', (e) => comando('grafica', { sezione: 'countdown', visibile: e.target.checked }));
+$('#g-cd-start').addEventListener('click', () => {
+  const min = Number($('#g-cd-min').value) || 0;
+  comando('grafica', { sezione: 'countdown', fine: Math.round(Date.now() / 1000) + min * 60, visibile: true });
+});
+
 // ------------------------------------------------------------------ scheda Camere
 
 function ipServer() {
@@ -984,7 +1123,7 @@ document.addEventListener('visibilitychange', () => {
   disegnaUscite();
   avviaTicker(30);  // ciclo di disegno (anteprima locale; nel motore anche il programma)
 
-  if (ENGINE) await avviaMotore();
+  if (ENGINE) await avviaMotore();  // l'auto-regia gira dentro fotogramma()
   else { const v = $('#video-programma'); if (v) { v.hidden = false; v.muted = !pref.ascolta; } }
 
   setInterval(aggiornaStato, 1000);

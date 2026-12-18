@@ -458,7 +458,16 @@ class App:
         self.lock_regia = threading.Lock()
         # Stato della regia (show): vive nel motore, eseguito dal Mac, comandato da tutti.
         self.show = {"preview": None, "program": None, "trans": None, "durata": 500,
-                     "crop": {}, "audio": {"segue": True, "master": 1.0, "canali": {}}}
+                     "crop": {}, "audio": {"segue": True, "master": 1.0, "canali": {}},
+                     # Scene: combinazioni salvate (camera + inquadratura), richiamabili con un tocco.
+                     "scene": [],
+                     # Grafiche sovrimpresse sul programma (disegnate dal motore).
+                     "grafica": {"lower": {"visibile": False, "riga1": "", "riga2": ""},
+                                 "logo": {"visibile": False, "testo": ""},
+                                 "countdown": {"visibile": False, "fine": 0},
+                                 "cartello": {"visibile": False, "testo": ""}},
+                     # Auto-regia: cambio automatico tra le camere.
+                     "auto": {"attivo": False, "modo": "tempo", "intervallo": 8}}
         self.show_seq = 0
         self.lock_show = threading.Lock()
         self._riconcilia_show()
@@ -579,6 +588,13 @@ class App:
     def _riconcilia_show(self):
         ids = self._ids_camere()
         s = self.show
+        # chiavi aggiunte dopo (robustezza se lo stato viene da una versione precedente)
+        s.setdefault("scene", [])
+        s.setdefault("grafica", {"lower": {"visibile": False, "riga1": "", "riga2": ""},
+                                 "logo": {"visibile": False, "testo": ""},
+                                 "countdown": {"visibile": False, "fine": 0},
+                                 "cartello": {"visibile": False, "testo": ""}})
+        s.setdefault("auto", {"attivo": False, "modo": "tempo", "intervallo": 8})
         if s["program"] not in ids:
             s["program"] = ids[0] if ids else None
         if s["preview"] not in ids:
@@ -610,17 +626,7 @@ class App:
         with self.lock_show:
             self._riconcilia_show()
             self._finalizza_trans()
-            s = self.show
-            return {
-                "seq": self.show_seq,
-                "camere": self._ids_camere(),
-                "preview": s["preview"],
-                "program": s["program"],
-                "trans": s["trans"],
-                "durata": s["durata"],
-                "crop": s["crop"],
-                "audio": s["audio"],
-            }
+            return self.show_stato_nolock()
 
     def show_comando(self, op, p):
         with self.lock_show:
@@ -639,6 +645,8 @@ class App:
                     s["trans"] = {"to": s["preview"], "durata": max(100, min(5000, dur)), "t0": time.time()}
             elif op == "take" and p.get("cam") in ids:
                 # stacco diretto su una camera (anteprima + taglio in un colpo)
+                if not p.get("auto"):
+                    s["auto"]["attivo"] = False  # un tocco manuale ferma l'auto-regia
                 s["preview"] = p["cam"]
                 if p["cam"] != s["program"]:
                     s["program"], s["preview"] = p["cam"], s["program"]
@@ -657,6 +665,39 @@ class App:
                     ch = s["audio"]["canali"].setdefault(p["cam"], {"fader": 1.0, "muto": False})
                     if "fader" in p: ch["fader"] = max(0.0, min(1.5, float(p["fader"])))
                     if "muto" in p: ch["muto"] = bool(p["muto"])
+            elif op == "scene_salva":
+                cam = s["program"]
+                if cam:
+                    nuovo = max([sc.get("id", 0) for sc in s["scene"]] or [0]) + 1
+                    nome = (str(p.get("nome") or "")[:40]).strip() or ("Scena %d" % nuovo)
+                    s["scene"].append({"id": nuovo, "nome": nome, "cam": cam,
+                                       "crop": dict(s["crop"].get(cam, {"zoom": 1.0, "x": 0.5, "y": 0.5}))})
+            elif op == "scene_applica":
+                sc = next((x for x in s["scene"] if x.get("id") == p.get("id")), None)
+                if sc and sc["cam"] in ids:
+                    s["auto"]["attivo"] = False
+                    s["crop"][sc["cam"]] = dict(sc.get("crop") or {"zoom": 1.0, "x": 0.5, "y": 0.5})
+                    s["preview"] = s["program"]
+                    s["program"] = sc["cam"]
+                    s["trans"] = None
+            elif op == "scene_rinomina":
+                sc = next((x for x in s["scene"] if x.get("id") == p.get("id")), None)
+                if sc and p.get("nome") is not None:
+                    sc["nome"] = str(p["nome"])[:40]
+            elif op == "scene_elimina":
+                s["scene"] = [x for x in s["scene"] if x.get("id") != p.get("id")]
+            elif op == "grafica":
+                sez = p.get("sezione")
+                if sez in s["grafica"]:
+                    g = s["grafica"][sez]
+                    for k in ("visibile", "riga1", "riga2", "testo", "fine"):
+                        if k in p:
+                            g[k] = bool(p[k]) if k == "visibile" else (int(p[k]) if k == "fine" else str(p[k])[:120])
+            elif op == "autoregia":
+                a = s["auto"]
+                if "attivo" in p: a["attivo"] = bool(p["attivo"])
+                if "modo" in p and p["modo"] in ("tempo", "audio"): a["modo"] = p["modo"]
+                if "intervallo" in p: a["intervallo"] = max(2, min(120, int(p["intervallo"])))
             self.show_seq += 1
             return self.show_stato_nolock()
 
@@ -664,7 +705,8 @@ class App:
         s = self.show
         return {"seq": self.show_seq, "camere": self._ids_camere(), "preview": s["preview"],
                 "program": s["program"], "trans": s["trans"], "durata": s["durata"],
-                "crop": s["crop"], "audio": s["audio"]}
+                "crop": s["crop"], "audio": s["audio"],
+                "scene": s["scene"], "grafica": s["grafica"], "auto": s["auto"]}
 
     def aggiorna_config(self, nuova):
         vecchia = self.cfg

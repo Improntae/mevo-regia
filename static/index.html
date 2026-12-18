@@ -86,6 +86,49 @@
         <div id="mixer" class="mixer"></div>
       </div>
     </div>
+
+    <div class="pannelli">
+      <div class="pannello">
+        <h3>Scene</h3>
+        <p class="nota">Combinazioni salvate di camera + inquadratura. Tocca una scena per richiamarla.</p>
+        <div id="scene-lista" class="scene-lista"></div>
+        <div class="riga-pulsanti"><button id="scena-salva" class="primario">Salva scena attuale</button></div>
+      </div>
+
+      <div class="pannello">
+        <h3>Auto-regia</h3>
+        <label class="spunta"><input type="checkbox" id="auto-on"> Cambia camera da sola</label>
+        <div class="segmentato" id="auto-modo">
+          <button data-modo="tempo" class="attivo">A tempo</button>
+          <button data-modo="audio">Su chi parla</button>
+        </div>
+        <label class="cursore" id="auto-int-riga">Ogni <input type="range" id="auto-intervallo" min="2" max="30" step="1" value="8"><output id="auto-int-v">8 s</output></label>
+        <p class="nota">"A tempo" ruota le camere a intervallo fisso. "Su chi parla" va sulla camera con l'audio più forte. Un tocco su una camera ferma l'auto-regia.</p>
+      </div>
+
+      <div class="pannello pannello-largo">
+        <h3>Grafiche</h3>
+        <div class="grafiche-griglia">
+          <div>
+            <label class="spunta"><input type="checkbox" id="g-lower-on"> Lower-third (titolo in sovrimpressione)</label>
+            <input type="text" id="g-lower1" placeholder="Titolo (riga 1)" maxlength="80">
+            <input type="text" id="g-lower2" placeholder="Sottotitolo (riga 2)" maxlength="80">
+          </div>
+          <div>
+            <label class="spunta"><input type="checkbox" id="g-logo-on"> Logo / bug (angolo in alto a destra)</label>
+            <input type="text" id="g-logo-testo" placeholder="Testo del logo" maxlength="40">
+          </div>
+          <div>
+            <label class="spunta"><input type="checkbox" id="g-cd-on"> Countdown al centro</label>
+            <label class="cursore">Minuti <input type="number" id="g-cd-min" min="0" max="180" value="5" style="max-width:90px"><button id="g-cd-start" type="button">Avvia</button></label>
+          </div>
+          <div>
+            <label class="spunta"><input type="checkbox" id="g-cartello-on"> Cartello a schermo intero</label>
+            <input type="text" id="g-cartello-testo" placeholder="Es. Torniamo subito" maxlength="80">
+          </div>
+        </div>
+      </div>
+    </div>
   </section>
 
   <!-- CAMERE -->

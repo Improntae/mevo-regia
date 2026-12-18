@@ -24,10 +24,10 @@ SISTEMA = platform.system()
 
 # Porte provate su ogni host della rete per trovarlo e capire cos'e'.
 PORTE_RAPIDE = [
-    21, 22, 23, 53, 80, 81, 443, 554, 1935, 3000, 4000, 4201, 5000, 5001, 5555,
+    21, 22, 23, 53, 80, 81, 443, 554, 1935, 3000, 4000, 5000, 5001, 5555,
     5960, 5961, 5962, 6000, 7000, 7070, 8000, 8008, 8080, 8081, 8088, 8443,
     8554, 8888, 8890, 9000, 9090, 9100, 9443, 10000,
-    # Porte ufficiali Mevo (guida reti aziendali): controllo/media. 4201 = uscita SRT.
+    # Porte di controllo Mevo (TCP). La 4201 (uscita SRT) e' UDP, quindi non si sonda qui.
     38000, 38001, 49152,
 ]
 

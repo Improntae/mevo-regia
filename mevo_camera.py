@@ -35,6 +35,7 @@ FRAMING_PREDEFINITO = "len32be"   # ipotesi piu' probabile (protocollo con reque
 CAMPO_ID = "id"                   # nome del campo id nel JSON; metti None se la correlazione e' per ordine (FIFO)
 CLIENT_TYPE = 0                   # 0/1/2: tipo di client; da confermare
 
+PORTA_CONTROLLO = 38000           # porta di controllo predefinita (Mevo.PORT nell'APK); la scoperta la conferma
 APP_NAME = "Mevo Studio"
 APP_VERSION = "4.3.2"
 SERVIZIO_MDNS = "_ls-cameraman._tcp"
@@ -382,7 +383,7 @@ def _cli():
             return
 
     host = args.host or camere[0].host
-    port = args.port or camere[0].port
+    port = args.port or (camere[0].port if camere else PORTA_CONTROLLO)
     print("Connessione a %s:%d (framing=%s)..." % (host, port, args.framing))
     c = ConnessioneCamera(host, port, ssl_attivo=args.ssl, framing=args.framing,
                           client_type=args.client_type, on_notifica=lambda m: print("  notifica:", m))

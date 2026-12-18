@@ -250,8 +250,9 @@ def main():
         port = args.port or prima["porta"]
 
     if not port:
-        log("Manca la porta. Passa --port.")
-        return 1
+        # Porta di controllo predefinita delle Mevo (Mevo.PORT = 38000 nell'APK).
+        port = 38000
+        log("Nessuna porta nota: uso la predefinita Mevo 38000 (prova anche --port 38001).")
 
     sonda(host, port, args.ssl, args.client_type, args.password, log)
     return 0

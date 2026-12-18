@@ -7,6 +7,7 @@ Uso: python prove/crea-pacchetti.py [windows|mac|linux ...]   (senza argomenti: 
 """
 import os
 import stat
+import subprocess
 import sys
 import zipfile
 
@@ -57,7 +58,16 @@ def _dir_vuote(z, nomi):
         z.writestr(_info(RADICE + "/" + n + "/", 0o755), b"")
 
 
+def _sha_head():
+    try:
+        return subprocess.run(["git", "-C", WEBAPP, "rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def costruisci(target):
+    sha = _sha_head()
     os.makedirs(DIST, exist_ok=True)
     out = os.path.join(DIST, "MevoRegia-%s.zip" % target)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -82,6 +92,10 @@ def costruisci(target):
                 _aggiungi_cartella(z, RADICE + "/bin/mediamtx-" + arch, os.path.join(WEBAPP, "bin", "mediamtx-" + arch))
 
         _dir_vuote(z, ("dati", "registrazioni"))
+        # Segna la versione gia' installata (l'HEAD pubblicato), cosi' il primo avvio
+        # non scarica subito un aggiornamento identico.
+        if sha:
+            z.writestr(_info(RADICE + "/dati/versione-installata.txt", 0o644), sha.encode())
     print("%-28s %6.1f MB" % (out, os.path.getsize(out) / 1e6))
 
 

@@ -1093,6 +1093,40 @@ function renderControlli() {
   $('#controlli-stato').innerHTML = _ctrlStato.collegata ? 'Camere collegate.' : esc(_ctrlStato.motivo || 'Protocollo camere in sviluppo.');
   $('#controlli-cam').innerHTML = cams.map((c) => `<button data-ctrlcam="${esc(c.id)}" class="${c.id === _ctrlSel ? 'attivo' : ''}">${esc(c.nome)}</button>`).join('');
   cont.innerHTML = CONTROLLI.map((g) => `<div class="controlli-gruppo"><h4>${g.titolo}</h4>${g.campi.map((c) => rigaControllo(c, _ctrlSel)).join('')}</div>`).join('');
+  aggiornaAnteprimaControlli();
+}
+
+// Anteprima dell'effetto sulla camera selezionata: filtri CSS live sul suo video.
+function _numImp(v, d) { const n = Number(v); return Number.isFinite(n) ? n : d; }
+function aggiornaFiltroAnteprima() {
+  const v = $('#ctrl-anteprima'); if (!v) return;
+  const imp = _ctrlStato.impostazioni[_ctrlSel] || {};
+  const g = (k, d) => _numImp(imp[k], d);
+  const b = (1 + g('brightness_level', 0) / 100) * (1 + g('ev_correction', 0) * 0.12);
+  const c = 1 + g('contrast_level', 0) / 100;
+  const s = 1 + g('saturation_level', 0) / 100;
+  const h = g('hue_level', 0) * 1.8;
+  v.style.filter = `brightness(${clamp(b, 0, 3).toFixed(3)}) contrast(${clamp(c, 0, 3).toFixed(3)}) saturate(${clamp(s, 0, 3).toFixed(3)}) hue-rotate(${h.toFixed(0)}deg)`;
+  const tint = $('#ctrl-tint');
+  if (tint) {
+    const manuale = String(imp.white_balance_preset || '') === 'manual';
+    const d = (g('white_balance_color_temp', 5600) - 5600) / 2000;
+    if (manuale && Math.abs(d) > 0.02) {
+      const o = Math.min(0.4, Math.abs(d) * 0.32);
+      tint.style.background = d > 0 ? `rgba(255,150,40,${o})` : `rgba(60,140,255,${o})`;
+      tint.style.opacity = '1';
+    } else tint.style.opacity = '0';
+  }
+}
+function aggiornaAnteprimaControlli() {
+  const v = $('#ctrl-anteprima'); if (!v) return;
+  const c = S.cam.get(_ctrlSel);
+  const nome = $('#ctrl-anteprima-nome'); if (nome) nome.textContent = (c && c.cfg.nome) || '-';
+  const pronta = c && c.video && c.video.readyState >= 2 && c.video.videoWidth > 0;
+  const attesa = $('#ctrl-anteprima-attesa'); if (attesa) attesa.style.display = pronta ? 'none' : '';
+  if (c && c.stream && v.srcObject !== c.stream) { v.srcObject = c.stream; v.play().catch(() => {}); }
+  if (!c) v.srcObject = null;
+  aggiornaFiltroAnteprima();
 }
 
 function rigaControllo(c, cam) {
@@ -1135,6 +1169,7 @@ $('#camera-controlli').addEventListener('input', (e) => {
   else if (c.tipo === 'range') { v = Number(e.target.value); const out = e.target.parentElement.querySelector('output'); if (out) out.textContent = v + (c.unita || ''); }
   else v = e.target.value;
   impostaControllo(campo, v);
+  aggiornaFiltroAnteprima();
 });
 
 // Aggiustamento automatico: analizza la LUCE REALE del video della camera e imposta i valori migliori.
@@ -1307,6 +1342,7 @@ async function aggiornaStato() {
   aggiornaStatoCamere();
   gestisciConnessioni();
   if (!ENGINE) connettiProgramma();
+  if ($('#scheda-camere') && $('#scheda-camere').classList.contains('attiva')) aggiornaAnteprimaControlli();
 }
 
 async function aggiornaShow() {

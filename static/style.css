@@ -351,3 +351,11 @@ body.modo-controllo #canvas-programma { display: none; }
 .ctrl-riga.cursore { grid-template-columns: minmax(120px, 1fr) 1.2fr 54px; align-items: center; }
 .ctrl-riga.cursore output { color: var(--testo); font-variant-numeric: tabular-nums; text-align: right; }
 .ctrl-riga select { margin-top: 4px; color: var(--testo); }
+
+/* Anteprima effetto sulla camera selezionata */
+.controlli-anteprima { position: relative; width: 100%; max-width: 520px; aspect-ratio: 16/9; background: #000; border: 1px solid var(--bordo); border-radius: 10px; overflow: hidden; margin-bottom: 14px; }
+.controlli-anteprima video { width: 100%; height: 100%; object-fit: cover; display: block; transition: filter .08s linear; }
+.ctrl-tint { position: absolute; inset: 0; pointer-events: none; opacity: 0; mix-blend-mode: soft-light; transition: opacity .12s, background .12s; }
+.ctrl-anteprima-eti { position: absolute; left: 0; right: 0; bottom: 0; padding: 7px 10px; font-size: 12px; color: #e7e9ee; background: linear-gradient(transparent, rgba(0,0,0,.7)); pointer-events: none; }
+.ctrl-anteprima-eti span { color: var(--accento); font-weight: 700; }
+.ctrl-anteprima-attesa { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--tenue); font-size: 13px; background: #0a0c10; padding: 10px; }

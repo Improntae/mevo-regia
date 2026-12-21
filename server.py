@@ -46,6 +46,10 @@ FILE_CONFIG = os.path.join(DATI, "config.json")
 FILE_MEDIAMTX = os.path.join(DATI, "mediamtx.yml")
 CARTELLA_REG = os.path.join(BASE, "registrazioni")
 SISTEMA = platform.system()
+# Token di avvio: cambia ad ogni (ri)avvio del processo (anche dopo l'os.execv dell'aggiornatore).
+# I client lo leggono da /api/stato: quando cambia, sanno che il motore e' ripartito e rifanno
+# da soli le connessioni WebRTC (camere + programma), senza che l'utente ricarichi la pagina.
+AVVIO = str(int(time.time() * 1000))
 
 PORTA_RTSP = 8554
 PORTA_RTMP = 1935
@@ -550,6 +554,7 @@ class App:
         reg.pop("da", None)
         return {
             "versione": VERSIONE,
+            "avvio": AVVIO,
             "sistema": "%s %s" % (SISTEMA, platform.machine()),
             "ip": self.ip_locali(),
             "porte": {"rtmp": PORTA_RTMP, "srt": PORTA_SRT, "webrtc": PORTA_WEBRTC, "rtsp": PORTA_RTSP},

@@ -70,6 +70,8 @@ const S = {
   uscita: null,
   uscitaStato: 'ferma',
   progVideo: null,   // RTCPeerConnection del programma (telecomando)
+  progInFlight: false, // un tentativo di connessione al programma e' in corso
+  avvioServer: null, // token di avvio del server: se cambia, il motore e' ripartito
   prendiControllo: false,
 };
 
@@ -103,19 +105,32 @@ function iceCompleto(pc, ms = 2000) {
   });
 }
 
+// fetch con timeout: durante un riavvio del motore una richiesta puo' restare appesa
+// (porta aperta ma nessuna risposta); senza timeout bloccherebbe la riconnessione.
+function fetchTimeout(url, opz, ms = 6000) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, Object.assign({ signal: ac.signal }, opz)).finally(() => clearTimeout(t));
+}
+
 async function whep(path, suTraccia) {
   const pc = new RTCPeerConnection();
-  pc.addTransceiver('video', { direction: 'recvonly' });
-  pc.addTransceiver('audio', { direction: 'recvonly' });
-  pc.ontrack = (e) => suTraccia(e.track);
-  await pc.setLocalDescription(await pc.createOffer());
-  await iceCompleto(pc);
-  const r = await fetch(`${baseWebRTC()}/${path}/whep`, {
-    method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: pc.localDescription.sdp,
-  });
-  if (r.status !== 201 && r.status !== 200) { pc.close(); throw new Error('WHEP ' + r.status); }
-  await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
-  return pc;
+  try {
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    pc.ontrack = (e) => suTraccia(e.track);
+    await pc.setLocalDescription(await pc.createOffer());
+    await iceCompleto(pc);
+    const r = await fetchTimeout(`${baseWebRTC()}/${path}/whep`, {
+      method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: pc.localDescription.sdp,
+    }, 6000);
+    if (r.status !== 201 && r.status !== 200) throw new Error('WHEP ' + r.status);
+    await pc.setRemoteDescription({ type: 'answer', sdp: await r.text() });
+    return pc;
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
 }
 
 function parametriFmtp(sdp, codec, extra) {
@@ -257,7 +272,8 @@ function gestisciConnessioni() {
 // ------------------------------------------------------------------ programma via WHEP (telecomando)
 
 async function connettiProgramma() {
-  if (ENGINE || S.progVideo) return;
+  if (ENGINE || S.progVideo || S.progInFlight) return;
+  S.progInFlight = true;
   const v = $('#video-programma');
   try {
     const stream = new MediaStream();
@@ -268,7 +284,25 @@ async function connettiProgramma() {
         S.progVideo = null;
       }
     });
-  } catch (e) { /* riprovo al prossimo giro */ }
+  } catch (e) { /* riprovo al prossimo giro */ } finally { S.progInFlight = false; }
+}
+
+// Se il server e' ripartito (token "avvio" cambiato), le vecchie connessioni WebRTC sono morte:
+// le buttiamo giu' subito cosi' il ciclo normale (gestisciConnessioni / connettiProgramma /
+// avviaUscita) le rifa' da solo, senza che l'utente ricarichi la pagina.
+function controllaRiavvio(avvio) {
+  if (!avvio) return;
+  if (S.avvioServer && S.avvioServer !== avvio) {
+    for (const c of S.cam.values()) {
+      chiudiCamera(c);
+      c.path = null; c.connessione = false; c.prontaDa = null; c.ultimoTentativo = 0;
+      c.el.classList.remove('ricevuta');
+    }
+    if (S.progVideo) { try { S.progVideo.close(); } catch (_) { /* gia' chiuso */ } S.progVideo = null; }
+    S.progInFlight = false;
+    if (ENGINE && S.uscita) { try { S.uscita.close(); } catch (_) { /* gia' chiuso */ } S.uscita = null; S.uscitaStato = 'ferma'; avviaUscita(); }
+  }
+  S.avvioServer = avvio;
 }
 
 // ------------------------------------------------------------------ comandi (verso il server)
@@ -660,7 +694,7 @@ async function avviaUscita() {
     await pc.setLocalDescription(await pc.createOffer());
     await iceCompleto(pc);
     const offerta = parametriFmtp(pc.localDescription.sdp, 'opus/48000', { stereo: 1, 'sprop-stereo': 1 });
-    const r = await fetch(`${baseWebRTC()}/program/whip`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offerta });
+    const r = await fetchTimeout(`${baseWebRTC()}/program/whip`, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: offerta }, 6000);
     if (r.status !== 201 && r.status !== 200) throw new Error('WHIP ' + r.status);
     await pc.setRemoteDescription({ type: 'answer', sdp: sdpQualita(await r.text(), kbps) });
     const par = tv.sender.getParameters();
@@ -1305,6 +1339,7 @@ async function aggiornaStato() {
   catch (e) { avviso('server', 'Il motore non risponde. È ancora acceso sul Mac?', 'errore'); return; }
   avviso('server', '');
   S.stato = st;
+  controllaRiavvio(st.avvio);
 
   $('#spia-media').className = 'spia ' + (st.mediamtx.api ? 'ok' : 'ko');
   $('#spia-ffmpeg').className = 'spia ' + (st.ffmpeg ? 'ok' : 'attesa');

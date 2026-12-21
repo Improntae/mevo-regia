@@ -5,7 +5,8 @@
   --bordo: #2a2f3a;
   --testo: #e7e9ee;
   --tenue: #9aa1ad;
-  --accento: #4f8cff;
+  --accento: #FFDA00;
+  --su-accento: #14161c;
   --verde: #23c45e;
   --rosso: #ff3b3b;
   --giallo: #f5b83d;
@@ -32,7 +33,7 @@ button, .bottone {
 }
 button:hover, .bottone:hover { border-color: #3d4452; background: #252a35; }
 button:disabled { opacity: .45; cursor: default; }
-button.primario, .bottone { background: var(--accento); border-color: var(--accento); color: #fff; }
+button.primario, .bottone { background: var(--accento); border-color: var(--accento); color: var(--su-accento); font-weight: 600; }
 input[type=text], input[type=password], input[type=number], select {
   background: #0f1217;
   border: 1px solid var(--bordo);
@@ -50,7 +51,9 @@ input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accen
   border-bottom: 1px solid var(--bordo);
   position: sticky; top: 0; z-index: 10;
 }
-.marchio { font-size: 16px; letter-spacing: .3px; white-space: nowrap; }
+.marchio { display: flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: .3px; white-space: nowrap; }
+.marchio .logo-icona { width: 26px; height: 26px; display: block; }
+.marchio span { color: var(--accento); font-weight: 700; }
 .marchio b { color: var(--accento); }
 .schede { display: flex; gap: 4px; }
 .schede button { background: transparent; border-color: transparent; color: var(--tenue); }
@@ -107,7 +110,7 @@ main { padding: 12px 16px 40px; }
 }
 .avvio p { color: var(--tenue); max-width: 420px; }
 .avvio.nascosto { display: none; }
-button.grande { font-size: 18px; padding: 14px 28px; background: var(--accento); border-color: var(--accento); color: #fff; }
+button.grande { font-size: 18px; padding: 14px 28px; background: var(--accento); border-color: var(--accento); color: var(--su-accento); }
 
 .monitor-riga { display: grid; grid-template-columns: 1fr 150px 1fr; gap: 12px; align-items: stretch; }
 .monitor { background: #000; border-radius: var(--raggio); overflow: hidden; border: 3px solid #333; }
@@ -292,7 +295,7 @@ body.modo-controllo #canvas-programma { display: none; }
 .sorgenti-tit { color: var(--tenue); font-size: 13px; }
 .segmentato { display: inline-flex; align-items: center; gap: 2px; background: var(--pannello-2); border: 1px solid var(--bordo); border-radius: 8px; padding: 2px; }
 .segmentato button { background: transparent; border: none; border-radius: 6px; padding: 7px 14px; color: var(--tenue); font-weight: 600; }
-.segmentato button.attivo { background: var(--accento); color: #fff; }
+.segmentato button.attivo { background: var(--accento); color: var(--su-accento); }
 .durata-sel { width: auto; margin-left: 4px; }
 
 .striscia {
@@ -327,3 +330,24 @@ body.modo-controllo #canvas-programma { display: none; }
 .grafiche-griglia input[type=text] { margin-top: 6px; }
 .grafiche-griglia .cursore { grid-template-columns: auto 1fr auto; gap: 8px; }
 #auto-modo { margin: 8px 0; }
+
+/* Regista automatico */
+.etichetta-note { display: block; margin: 12px 0 4px; color: var(--testo); }
+.note-regia {
+  width: 100%; background: #0f1217; border: 1px solid var(--bordo); border-radius: 8px;
+  color: var(--testo); padding: 9px 11px; font: inherit; line-height: 1.5; resize: vertical; min-height: 96px;
+}
+.note-regia:focus { outline: 2px solid var(--accento); outline-offset: 1px; }
+#genera-puntata { font-size: 15px; }
+#genera-puntata.attivo { background: var(--rosso); border-color: var(--rosso); color: #fff; }
+
+/* Controlli camera */
+.controlli-testa { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+#controlli-cam { flex-wrap: wrap; }
+.controlli-gruppi { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.controlli-gruppo { background: var(--pannello-2); border: 1px solid var(--bordo); border-radius: var(--raggio); padding: 12px 14px; }
+.controlli-gruppo h4 { margin: 0 0 8px; font-size: 12.5px; color: var(--accento); text-transform: uppercase; letter-spacing: .04em; }
+.ctrl-riga { display: block; margin: 9px 0; color: var(--tenue); }
+.ctrl-riga.cursore { grid-template-columns: minmax(120px, 1fr) 1.2fr 54px; align-items: center; }
+.ctrl-riga.cursore output { color: var(--testo); font-variant-numeric: tabular-nums; text-align: right; }
+.ctrl-riga select { margin-top: 4px; color: var(--testo); }

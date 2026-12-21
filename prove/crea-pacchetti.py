@@ -18,7 +18,7 @@ DIST = os.path.join(PROGETTO, "dist")
 TOOLS = os.path.join(PROGETTO, "tools")
 RADICE = "MevoRegia"
 
-COMUNI = ["server.py", "scanner.py", "aggiornatore.py", "mevo_camera.py", "LEGGIMI.md",
+COMUNI = ["server.py", "scanner.py", "aggiornatore.py", "mevo_camera.py", "importa_clip.py", "LEGGIMI.md",
           "prove/sonda-protocollo.py",
           "static/index.html", "static/app.js", "static/style.css"]
 TESTO = (".command", ".sh", ".py", ".md", ".html", ".js", ".css", ".bat")
@@ -77,18 +77,21 @@ def costruisci(target):
 
         if target == "windows":
             _aggiungi(z, RADICE + "/Avvia Mevo Regia.bat", os.path.join(QUI, "avvia-windows-pacchetto.bat"))
+            _aggiungi(z, RADICE + "/Importa clip.bat", os.path.join(QUI, "importa-windows-pacchetto.bat"))
             _aggiungi(z, RADICE + "/bin/ffmpeg.exe", os.path.join(TOOLS, "ffmpeg", "bin", "ffmpeg.exe"))
             _aggiungi_cartella(z, RADICE + "/bin/mediamtx-windows-amd64", os.path.join(WEBAPP, "bin", "mediamtx-windows-amd64"))
             _aggiungi_cartella(z, RADICE + "/python", os.path.join(TOOLS, "python-embed-win"))
 
         elif target == "mac":
-            for f in ("avvia-mac.command", "avvia-motore-mac.sh", "installa-mac.command", "disinstalla-mac.command"):
+            for f in ("avvia-mac.command", "avvia-motore-mac.sh", "installa-mac.command", "disinstalla-mac.command",
+                      "importa-clip-mac.command"):
                 _aggiungi(z, RADICE + "/" + f, os.path.join(WEBAPP, f), eseguibile=True)
             for arch in ("darwin-arm64", "darwin-amd64"):
                 _aggiungi_cartella(z, RADICE + "/bin/mediamtx-" + arch, os.path.join(WEBAPP, "bin", "mediamtx-" + arch))
 
         elif target == "linux":
             _aggiungi(z, RADICE + "/avvia-linux.sh", os.path.join(WEBAPP, "avvia-linux.sh"), eseguibile=True)
+            _aggiungi(z, RADICE + "/importa-clip-linux.sh", os.path.join(WEBAPP, "importa-clip-linux.sh"), eseguibile=True)
             for arch in ("linux-amd64", "linux-arm64"):
                 _aggiungi_cartella(z, RADICE + "/bin/mediamtx-" + arch, os.path.join(WEBAPP, "bin", "mediamtx-" + arch))
 

@@ -462,7 +462,7 @@ function disegnaGrafiche(ctx, W, H) {
     const bx = Math.round(W * 0.05), bh = Math.round(H * (g.lower.riga2 ? 0.16 : 0.1));
     const by = H - bh - Math.round(H * 0.07), bw = Math.round(W * 0.62);
     ctx.fillStyle = 'rgba(12,14,16,.82)'; _rettArr(ctx, bx, by, bw, bh, 10); ctx.fill();
-    ctx.fillStyle = '#4f8cff'; ctx.fillRect(bx, by, Math.round(W * 0.008), bh);
+    ctx.fillStyle = '#FFDA00'; ctx.fillRect(bx, by, Math.round(W * 0.008), bh);
     const px = bx + Math.round(W * 0.025);
     ctx.fillStyle = '#fff'; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
     ctx.font = '700 ' + Math.round(bh * 0.4) + 'px -apple-system, "Segoe UI", sans-serif';
@@ -483,26 +483,77 @@ function disegnaGrafiche(ctx, W, H) {
   }
 }
 
-// ---- auto-regia (solo motore): cambia camera da solo, a tempo o sull'audio ----
-const _auto = { ultimo: 0 };
+// ---- regista automatico (solo motore): stacchi intelligenti + note a tempo (grafiche) ----
+const _auto = { ultimo: 0, prossimo: 0, cueFatti: new Set(), inizioVisto: 0 };
+
+// Analizza lo "spazio note": righe "mm:ss tipo: contenuto" → segnali a tempo.
+function parseNote(testo) {
+  const cue = [];
+  for (const riga of String(testo || '').split('\n')) {
+    const m = riga.match(/^\s*(\d+):(\d{1,2})\s+([a-zA-Z]+)\s*:?\s*(.*)$/);
+    if (!m) continue;
+    const t = Number(m[1]) * 60 + Number(m[2]);
+    const tipo = m[3].toLowerCase();
+    let arg = (m[4] || '').trim();
+    const off = /^off\b/i.test(arg);
+    if (off) arg = arg.replace(/^off\b/i, '').trim();
+    cue.push({ t, tipo, off, arg });
+  }
+  return cue.sort((a, b) => a.t - b.t);
+}
+
+function applicaCue(cue) {
+  const sez = { lower: 'lower', titolo: 'lower', logo: 'logo', bug: 'logo', cartello: 'cartello', countdown: 'countdown' }[cue.tipo];
+  if (!sez) return;
+  if (cue.off) { comando('grafica', { sezione: sez, visibile: false }); return; }
+  if (sez === 'lower') {
+    const [r1, r2] = cue.arg.split('|').map((s) => s.trim());
+    comando('grafica', { sezione: 'lower', riga1: r1 || '', riga2: r2 || '', visibile: true });
+  } else if (sez === 'logo') {
+    comando('grafica', { sezione: 'logo', testo: cue.arg, visibile: true });
+  } else if (sez === 'cartello') {
+    comando('grafica', { sezione: 'cartello', testo: cue.arg, visibile: true });
+  } else if (sez === 'countdown') {
+    comando('grafica', { sezione: 'countdown', fine: Math.round(Date.now() / 1000) + (Number(cue.arg) || 0) * 60, visibile: true });
+  }
+}
+
 function autoDirettore() {
   if (!ENGINE) return;
   const a = S.show.auto;
-  if (!a || !a.attivo) return;
-  // Camere con video effettivo (locale, non dipende dal poll di stato che in background rallenta).
+  if (!a || !a.attivo) { _auto.inizioVisto = 0; return; }
+  // (ri)partenza puntata: azzera i segnali gia' mandati
+  if (a.inizio && a.inizio !== _auto.inizioVisto) {
+    _auto.inizioVisto = a.inizio; _auto.cueFatti = new Set(); _auto.ultimo = 0; _auto.prossimo = 0;
+  }
+  // Segnali a tempo dalle note (grafiche/overlay al minuto indicato)
+  if (a.inizio && a.note) {
+    const trascorso = Date.now() / 1000 - a.inizio;
+    const cue = parseNote(a.note);
+    for (let i = 0; i < cue.length; i++) {
+      if (!_auto.cueFatti.has(i) && trascorso >= cue[i].t) { _auto.cueFatti.add(i); applicaCue(cue[i]); }
+    }
+  }
+  // Stacchi intelligenti
   const pronte = [...S.cam.values()].filter((c) => c.video && c.video.readyState >= 2 && c.video.videoWidth > 0);
   if (pronte.length < 2 || S.show.trans) return;
   const ora = Date.now() / 1000;
   if (a.modo === 'audio') {
-    if (ora - _auto.ultimo < 2.5) return;
+    if (ora - _auto.ultimo < 2.5) return;  // isteresi: non rimbalzare
     let best = null, bestLv = -1;
     for (const c of pronte) { const lv = c.audio ? livello(c.audio.analyser, c.audio.buf) : 0; if (lv > bestLv) { bestLv = lv; best = c; } }
     if (best && best.id !== S.show.program && bestLv > 0.12) { comando('take', { cam: best.id, auto: true }); _auto.ultimo = ora; }
   } else {
-    if (ora - _auto.ultimo < (a.intervallo || 8)) return;
-    const idx = pronte.findIndex((c) => c.id === S.show.program);
-    const next = pronte[(idx + 1) % pronte.length];
-    if (next) { comando('take', { cam: next.id, auto: true }); _auto.ultimo = ora; }
+    // "A ritmo": durata dello stacco variabile (0,7-1,3× la cadenza) e camera non prevedibile, come un vero regista.
+    if (!_auto.prossimo) _auto.prossimo = (a.intervallo || 8);
+    if (ora - _auto.ultimo < _auto.prossimo) return;
+    const altre = pronte.filter((c) => c.id !== S.show.program);
+    const next = altre.length ? altre[Math.floor(Math.random() * altre.length)] : pronte[0];
+    if (next) {
+      comando('take', { cam: next.id, auto: true });
+      _auto.ultimo = ora;
+      _auto.prossimo = (a.intervallo || 8) * (0.7 + Math.random() * 0.6);
+    }
   }
 }
 
@@ -782,6 +833,7 @@ $$('.schede button').forEach((b) => b.addEventListener('click', () => {
   $$('.schede button').forEach((x) => x.classList.toggle('attiva', x === b));
   $$('.scheda').forEach((s) => s.classList.toggle('attiva', s.id === 'scheda-' + b.dataset.scheda));
   if (b.dataset.scheda === 'uscite') caricaRegistrazioni();
+  if (b.dataset.scheda === 'camere') caricaControlli();
 }));
 
 // ------------------------------------------------------------------ mixer audio
@@ -840,12 +892,15 @@ function sincronizzaExtra() {
         <button class="scena-nome" data-applica="${sc.id}">${esc(sc.nome)}</button>
         <button class="scena-x" data-elimina="${sc.id}" title="Elimina">×</button></div>`).join('')
     : '<p class="nota">Nessuna scena. Imposta camera e inquadratura come vuoi, poi "Salva scena attuale".</p>';
-  // Auto
+  // Regista automatico
   const a = S.show.auto || {};
-  if (document.activeElement !== $('#auto-on')) $('#auto-on').checked = !!a.attivo;
+  const gp = $('#genera-puntata');
+  if (gp) { gp.classList.toggle('attivo', !!a.attivo); gp.textContent = a.attivo ? '■ Ferma regista' : '▶ Genera puntata'; }
+  const rs = $('#regia-stato'); if (rs) rs.textContent = a.attivo ? 'Il regista sta lavorando…' : '';
   $$('#auto-modo [data-modo]').forEach((b) => b.classList.toggle('attivo', b.dataset.modo === (a.modo || 'tempo')));
   $('#auto-int-riga').style.display = (a.modo === 'audio') ? 'none' : '';
   if (document.activeElement !== $('#auto-intervallo')) { $('#auto-intervallo').value = a.intervallo || 8; $('#auto-int-v').textContent = (a.intervallo || 8) + ' s'; }
+  const note = $('#regia-note'); if (note && document.activeElement !== note) note.value = a.note || '';
   // Grafiche
   const g = S.show.grafica || {};
   const sinc = (idEl, val) => { const el = $(idEl); if (el && document.activeElement !== el) el.value = val || ''; };
@@ -867,8 +922,16 @@ $('#scene-lista').addEventListener('click', (e) => {
   else if (el !== undefined) comando('scene_elimina', { id: Number(el) });
 });
 
-// Auto-regia
-$('#auto-on').addEventListener('change', (e) => comando('autoregia', { attivo: e.target.checked }));
+// Regista automatico
+$('#genera-puntata').addEventListener('click', () => {
+  const attivo = !(S.show.auto && S.show.auto.attivo);
+  comando('autoregia', { attivo, note: $('#regia-note').value });
+});
+let _noteTimer = null;
+$('#regia-note').addEventListener('input', (e) => {
+  clearTimeout(_noteTimer); const v = e.target.value;
+  _noteTimer = setTimeout(() => comando('autoregia', { note: v }), 400);
+});
 $$('#auto-modo [data-modo]').forEach((b) => b.addEventListener('click', () => comando('autoregia', { modo: b.dataset.modo })));
 $('#auto-intervallo').addEventListener('input', (e) => { $('#auto-int-v').textContent = e.target.value + ' s'; comando('autoregia', { intervallo: Number(e.target.value) }); });
 
@@ -966,6 +1029,154 @@ function aggiornaStatoCamere() {
     el.classList.toggle('ok', st.pronta);
     el.textContent = st.pronta ? `In onda · ${st.tracce.join(', ')} · ${st.kbps} kbps` : 'Nessun segnale';
   }
+}
+
+// ------------------------------------------------------------------ Controlli camera (impostazioni Mevo)
+// Schema dei controlli: nomi campo reali di Mevo Studio (CameraSettingsFieldNames).
+// I valori sono "desiderati": verranno inviati alle camere appena il protocollo nativo e' pronto.
+const CONTROLLI = [
+  { titolo: 'Esposizione', campi: [
+    { campo: 'exposure_mode', etichetta: 'Esposizione', tipo: 'select', opzioni: [['auto', 'Automatica'], ['manual', 'Manuale']], def: 'auto' },
+    { campo: 'ev_correction', etichetta: 'Compensazione EV', tipo: 'range', min: -2, max: 2, step: 0.3, def: 0, unita: ' EV' },
+    { campo: 'iso_limit', etichetta: 'ISO massimo', tipo: 'select', opzioni: [[0, 'Auto'], [100, '100'], [200, '200'], [400, '400'], [800, '800'], [1600, '1600'], [3200, '3200']], def: 0 },
+    { campo: 'shutter_speed', etichetta: 'Tempo di posa', tipo: 'select', opzioni: [[0, 'Auto'], ['1/30', '1/30'], ['1/50', '1/50'], ['1/60', '1/60'], ['1/120', '1/120'], ['1/250', '1/250'], ['1/500', '1/500']], def: 0 },
+    { campo: 'ae_metering_mode', etichetta: 'Lettura esposizione', tipo: 'select', opzioni: [['matrix', 'Media'], ['center', 'Centrale'], ['spot', 'Spot']], def: 'center' },
+    { campo: 'hdr', etichetta: 'HDR', tipo: 'switch', def: false },
+    { campo: 'anti-flicker', etichetta: 'Anti-sfarfallio', tipo: 'select', opzioni: [['auto', 'Auto'], ['50', '50 Hz'], ['60', '60 Hz']], def: 'auto' },
+  ] },
+  { titolo: 'Colore', campi: [
+    { campo: 'white_balance_preset', etichetta: 'Bilanciamento bianco', tipo: 'select', opzioni: [['auto', 'Automatico'], ['daylight', 'Luce diurna'], ['cloudy', 'Nuvoloso'], ['tungsten', 'Tungsteno'], ['fluorescent', 'Fluorescente'], ['manual', 'Manuale']], def: 'auto' },
+    { campo: 'white_balance_color_temp', etichetta: 'Temperatura colore', tipo: 'range', min: 2800, max: 7500, step: 100, def: 5600, unita: ' K' },
+    { campo: 'brightness_level', etichetta: 'Luminosità', tipo: 'range', min: -100, max: 100, step: 1, def: 0 },
+    { campo: 'contrast_level', etichetta: 'Contrasto', tipo: 'range', min: -100, max: 100, step: 1, def: 0 },
+    { campo: 'saturation_level', etichetta: 'Saturazione', tipo: 'range', min: -100, max: 100, step: 1, def: 0 },
+    { campo: 'sharpness_level', etichetta: 'Nitidezza', tipo: 'range', min: -100, max: 100, step: 1, def: 0 },
+    { campo: 'hue_level', etichetta: 'Tinta', tipo: 'range', min: -100, max: 100, step: 1, def: 0 },
+  ] },
+  { titolo: 'Immagine', campi: [
+    { campo: 'image_stabilization_enabled', etichetta: 'Stabilizzazione', tipo: 'switch', def: false },
+    { campo: 'flip_video', etichetta: 'Ribalta (sottosopra)', tipo: 'switch', def: false },
+    { campo: 'digital_effect', etichetta: 'Effetto', tipo: 'select', opzioni: [['none', 'Nessuno'], ['bw', 'Bianco e nero'], ['vivid', 'Vivido']], def: 'none' },
+  ] },
+  { titolo: 'Audio', campi: [
+    { campo: 'audio_enhancement_enabled', etichetta: 'Miglioramento audio', tipo: 'switch', def: true },
+    { campo: 'sound_preset', etichetta: 'Preset audio', tipo: 'select', opzioni: [['speech', 'Parlato'], ['music', 'Musica']], def: 'speech' },
+    { campo: 'mic_pre_amp_gain', etichetta: 'Guadagno microfono', tipo: 'range', min: 0, max: 100, step: 1, def: 50, unita: ' %' },
+    { campo: 'sound_noise_reduction', etichetta: 'Riduzione rumore', tipo: 'switch', def: true },
+    { campo: 'audio_bitrate_kbps', etichetta: 'Bitrate audio', tipo: 'select', opzioni: [[128, '128 kbps'], [192, '192 kbps'], [256, '256 kbps']], def: 128 },
+  ] },
+];
+const _campoById = {};
+for (const g of CONTROLLI) for (const c of g.campi) _campoById[c.campo] = c;
+
+let _ctrlSel = null;
+const _ctrlStato = { collegata: false, motivo: '', impostazioni: {} };
+
+async function caricaControlli() {
+  try {
+    const r = await api('/api/camera-settings');
+    _ctrlStato.collegata = !!r.collegata; _ctrlStato.motivo = r.motivo || ''; _ctrlStato.impostazioni = r.impostazioni || {};
+  } catch (e) { /* ignora */ }
+  renderControlli();
+}
+
+function valCampo(cam, campo) {
+  const d = _ctrlStato.impostazioni[cam] || {};
+  return (campo in d) ? d[campo] : _campoById[campo].def;
+}
+
+function renderControlli() {
+  const cams = (S.config && S.config.camere) || [];
+  const cont = $('#camera-controlli'); if (!cont) return;
+  if (!cams.length) { cont.innerHTML = '<p class="nota">Aggiungi prima una camera.</p>'; $('#controlli-cam').innerHTML = ''; return; }
+  if (!_ctrlSel || !cams.some((c) => c.id === _ctrlSel)) _ctrlSel = cams[0].id;
+  $('#controlli-stato').innerHTML = _ctrlStato.collegata ? 'Camere collegate.' : esc(_ctrlStato.motivo || 'Protocollo camere in sviluppo.');
+  $('#controlli-cam').innerHTML = cams.map((c) => `<button data-ctrlcam="${esc(c.id)}" class="${c.id === _ctrlSel ? 'attivo' : ''}">${esc(c.nome)}</button>`).join('');
+  cont.innerHTML = CONTROLLI.map((g) => `<div class="controlli-gruppo"><h4>${g.titolo}</h4>${g.campi.map((c) => rigaControllo(c, _ctrlSel)).join('')}</div>`).join('');
+}
+
+function rigaControllo(c, cam) {
+  const v = valCampo(cam, c.campo);
+  if (c.tipo === 'switch') {
+    return `<label class="spunta ctrl-riga"><input type="checkbox" data-campo="${c.campo}" ${v ? 'checked' : ''}> ${esc(c.etichetta)}</label>`;
+  }
+  if (c.tipo === 'select') {
+    return `<label class="ctrl-riga">${esc(c.etichetta)}<select data-campo="${c.campo}">${c.opzioni.map(([val, t]) => `<option value="${esc(val)}" ${String(val) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+  }
+  return `<label class="cursore ctrl-riga">${esc(c.etichetta)}<input type="range" data-campo="${c.campo}" min="${c.min}" max="${c.max}" step="${c.step}" value="${v}"><output>${v}${c.unita || ''}</output></label>`;
+}
+
+function impostaControllo(campo, valore) {
+  const d = _ctrlStato.impostazioni[_ctrlSel] || (_ctrlStato.impostazioni[_ctrlSel] = {});
+  d[campo] = valore;
+  comandoCamera({ [campo]: valore });
+}
+let _ctrlTimer = null, _ctrlCoda = {};
+function comandoCamera(parziale) {
+  Object.assign(_ctrlCoda, parziale);
+  clearTimeout(_ctrlTimer);
+  const cam = _ctrlSel;
+  _ctrlTimer = setTimeout(async () => {
+    const imp = _ctrlCoda; _ctrlCoda = {};
+    try { await api('/api/camera-settings', { cam, impostazioni: imp }); } catch (e) { /* ignora */ }
+  }, 250);
+}
+
+$('#controlli-cam').addEventListener('click', (e) => {
+  const id = e.target.dataset.ctrlcam;
+  if (id) { _ctrlSel = id; renderControlli(); }
+});
+$('#camera-controlli').addEventListener('input', (e) => {
+  const campo = e.target.dataset.campo;
+  if (!campo) return;
+  const c = _campoById[campo];
+  let v;
+  if (c.tipo === 'switch') v = e.target.checked;
+  else if (c.tipo === 'range') { v = Number(e.target.value); const out = e.target.parentElement.querySelector('output'); if (out) out.textContent = v + (c.unita || ''); }
+  else v = e.target.value;
+  impostaControllo(campo, v);
+});
+
+// Aggiustamento automatico: analizza la LUCE REALE del video della camera e imposta i valori migliori.
+$('#controlli-auto').addEventListener('click', () => {
+  const r = calcolaAggiustamento(_ctrlSel);
+  if (!r) { avvisoTemporaneo('Non vedo ancora il video di questa camera: collegala prima.', ''); return; }
+  const d = _ctrlStato.impostazioni[_ctrlSel] || (_ctrlStato.impostazioni[_ctrlSel] = {});
+  Object.assign(d, r.impostazioni);
+  renderControlli();
+  comandoCamera(r.impostazioni);
+  avvisoTemporaneo('Aggiustamento automatico — ' + r.descrizione, '');
+});
+
+function calcolaAggiustamento(cam) {
+  const c = S.cam.get(cam);
+  if (!c || !c.video || c.video.readyState < 2 || !c.video.videoWidth) return null;
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 36;
+  const cx = cv.getContext('2d');
+  try { cx.drawImage(c.video, 0, 0, 64, 36); } catch (_) { return null; }
+  let dati; try { dati = cx.getImageData(0, 0, 64, 36).data; } catch (_) { return null; }
+  let sr = 0, sg = 0, sb = 0, sl = 0, n = 0;
+  for (let i = 0; i < dati.length; i += 4) {
+    const R = dati[i], G = dati[i + 1], B = dati[i + 2];
+    sr += R; sg += G; sb += B; sl += 0.299 * R + 0.587 * G + 0.114 * B; n++;
+  }
+  const lum = sl / n, mr = sr / n, mb = sb / n;
+  const imp = { exposure_mode: 'auto', ae_metering_mode: 'center' };
+  let ev = clamp((120 - lum) / 45, -2, 2); ev = Math.round(ev / 0.3) * 0.3;
+  imp.ev_correction = ev;
+  imp.iso_limit = lum < 70 ? 1600 : (lum < 100 ? 800 : 0);
+  const caldo = mr - mb;  // dominante: >0 caldo, <0 freddo
+  if (Math.abs(caldo) > 18) {
+    imp.white_balance_preset = 'manual';
+    imp.white_balance_color_temp = clamp(Math.round(5600 + caldo * 40), 2800, 7500);
+  } else {
+    imp.white_balance_preset = 'auto';
+  }
+  imp.contrast_level = 6; imp.saturation_level = 10; imp.sharpness_level = 4;
+  imp.audio_enhancement_enabled = true; imp.sound_noise_reduction = true;
+  const luce = lum < 70 ? 'scarsa' : (lum > 160 ? 'molto forte' : 'buona');
+  const desc = `luce ${luce} (${Math.round(lum)}) → EV ${ev >= 0 ? '+' : ''}${ev.toFixed(1)}, ISO ${imp.iso_limit || 'auto'}, bianco ${imp.white_balance_preset === 'manual' ? imp.white_balance_color_temp + 'K' : 'auto'}`;
+  return { impostazioni: imp, descrizione: desc };
 }
 
 // ------------------------------------------------------------------ scheda Uscite
@@ -1121,6 +1332,7 @@ document.addEventListener('visibilitychange', () => {
   await aggiornaStato();
   disegnaElencoCamere();
   disegnaUscite();
+  caricaControlli();
   avviaTicker(30);  // ciclo di disegno (anteprima locale; nel motore anche il programma)
 
   if (ENGINE) await avviaMotore();  // l'auto-regia gira dentro fotogramma()

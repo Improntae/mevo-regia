@@ -5,16 +5,15 @@ Modulo che la regia usa per PARLARE con le camere senza l'app Mevo:
 scoperta in rete, connessione, handshake, e comandi (inquadratura, output,
 registrazione, impostazioni...). Solo libreria standard di Python (3.9+).
 
-STATO: scheletro funzionante. Tre dettagli vanno confermati con una camera reale
-tramite `prove/sonda-protocollo.py`; sono isolati qui sotto in un unico punto, così
-completare il client = cambiare queste costanti.
+STATO: framing CONFERMATO dal reverse della libreria nativa (vedi docs/protocollo.md):
+protocollo "cameraman" su porta 38000, solo-TLS, messaggi incapsulati come
+  b"CMAN" + <u32 big-endian = lunghezza del JSON> + JSON
+envelope JSON con chiave "command". Nessun authorize (i comandi partono diretti).
 
-=== DA CONFERMARE CON LA SONDA (poi cambiare solo qui) ===
-  FRAMING_PREDEFINITO : come sono delimitati i messaggi sul filo.
-  CAMPO_ID            : come si correla richiesta/risposta (campo JSON, o None = in ordine).
-  CLIENT_TYPE         : il valore di 'client_type' per un client di regia.
-Tutto il resto del protocollo (nomi comandi e campi) e' gia' ricavato dall'APK:
-vedi docs/protocollo.md.
+=== DA CONFERMARE CON UNA CAMERA REALE (prova-vecchio-protocollo.py) ===
+  CAMPO_ID : come la camera correla richiesta/risposta. Dalla risposta di get_settings
+             si vede se c'e' un campo id/type da usare; per ora None = correlazione FIFO.
+Nomi comandi e campi impostazioni sono ricavati dall'APK/nativo (docs/protocollo.md).
 """
 import json
 import socket
@@ -22,7 +21,6 @@ import ssl
 import struct
 import threading
 import time
-import uuid
 
 try:
     import scanner  # scoperta mDNS (stessa cartella)
@@ -31,15 +29,13 @@ except ImportError:  # pragma: no cover - permette l'uso come file singolo
 
 # ------------------------------------------------------------------ COSTANTI DA CONFERMARE
 
-FRAMING_PREDEFINITO = "len32be"   # ipotesi piu' probabile (protocollo con requestId); la sonda conferma
-CAMPO_ID = "id"                   # nome del campo id nel JSON; metti None se la correlazione e' per ordine (FIFO)
-CLIENT_TYPE = 0                   # 0/1/2: tipo di client; da confermare
+FRAMING_PREDEFINITO = "cman"      # confermato dal reverse: magic "CMAN" + u32 BE len + JSON
+CAMPO_ID = None                   # correlazione FIFO finche' non vediamo la struttura della risposta
+SSL_PREDEFINITO = True            # la 38000 accetta solo TLS (cert self-signed, non verificato)
 
-PORTA_CONTROLLO = 38000           # porta di controllo predefinita (Mevo.PORT nell'APK); la scoperta la conferma
-APP_NAME = "Mevo Studio"
-APP_VERSION = "4.3.2"
+PORTA_CONTROLLO = 38000           # porta di controllo (servizio _ls-cameraman)
 SERVIZIO_MDNS = "_ls-cameraman._tcp"
-# Campo "command" del JSON (confermato dall'APK: BleController.NOTIFICATION_COMMAND_KEY)
+# Chiave del comando nel JSON (confermata nel nativo: json["command"] = nome)
 CHIAVE_COMANDO = "command"
 
 
@@ -93,7 +89,35 @@ class FramingDelimitatore(Framing):
         return msgs, buffer
 
 
+class FramingCMAN(Framing):
+    """Protocollo "cameraman" delle Mevo: magic b"CMAN" + u32 big-endian (lunghezza del
+    JSON) + JSON. Ricavato dal reverse di libnative-lib.so (NetworkCommand::setData,
+    costante 0x26e250 = 'CMAN'); vedi docs/protocollo.md."""
+    MAGIC = b"CMAN"
+
+    def incapsula(self, dati):
+        return self.MAGIC + struct.pack(">I", len(dati)) + dati
+
+    def estrai(self, buffer):
+        msgs = []
+        while len(buffer) >= 8:
+            if bytes(buffer[:4]) != self.MAGIC:
+                i = buffer.find(self.MAGIC, 1)   # resincronizza al prossimo magic
+                if i < 0:
+                    del buffer[:max(0, len(buffer) - 3)]
+                    break
+                del buffer[:i]
+                continue
+            n = struct.unpack(">I", bytes(buffer[4:8]))[0]
+            if n > 10_000_000 or len(buffer) < 8 + n:
+                break
+            msgs.append(bytes(buffer[8:8 + n]))
+            del buffer[:8 + n]
+        return msgs, buffer
+
+
 FRAMING = {
+    "cman": FramingCMAN(),
     "len32be": FramingLunghezza(big_endian=True),
     "len32le": FramingLunghezza(big_endian=False),
     "lf": FramingDelimitatore(b"\n"),
@@ -162,16 +186,12 @@ class ErroreMevo(Exception):
 class ConnessioneCamera:
     """Connessione a una camera: handshake e invio comandi con risposta."""
 
-    def __init__(self, host, port, ssl_attivo=False, framing=None,
-                 client_type=CLIENT_TYPE, app_name=APP_NAME, app_version=APP_VERSION,
+    def __init__(self, host, port, ssl_attivo=SSL_PREDEFINITO, framing=None,
                  campo_id=CAMPO_ID, on_notifica=None, on_disconnessa=None):
         self.host = host
         self.port = port
         self.ssl_attivo = ssl_attivo
         self.framing = FRAMING[framing] if isinstance(framing, str) else (framing or FRAMING[FRAMING_PREDEFINITO])
-        self.client_type = client_type
-        self.app_name = app_name
-        self.app_version = app_version
         self.campo_id = campo_id
         self.on_notifica = on_notifica          # callback(dict) per i messaggi non richiesti
         self.on_disconnessa = on_disconnessa    # callback(Exception|None)
@@ -305,69 +325,85 @@ class ConnessioneCamera:
                     self._coda_fifo.remove(p)
             raise ErroreMevo("timeout in attesa della risposta a '%s'" % comando)
         r = p["risposta"]
-        if isinstance(r, dict) and r.get("error"):
-            raise ErroreMevo("la camera ha risposto errore: %s" % r.get("error"))
+        if isinstance(r, dict):
+            if r.get("error"):   # disconnessione segnata dal lettore
+                raise ErroreMevo("disconnesso: %s" % r.get("error"))
+            if r.get("result") is False:   # la camera ha rifiutato (es. Unauthorized)
+                raise ErroreMevo("comando '%s' rifiutato: %s (code %s)" % (
+                    comando, r.get("error_description"), r.get("error_code")))
         return r
 
-    # -------------------------------------------------- handshake e comandi
-    # Nomi comando e campi ricavati dall'APK (docs/protocollo.md).
+    # -------------------------------------------------- comandi (vecchio protocollo)
+    # Nomi reali ricavati dal nativo (OldCommandsTypes / stringhe in libnative-lib.so).
+    # AUTENTICAZIONE: il comando `start` porta `camera_password` (le Mevo sono protette:
+    # senza, get_settings torna result:false error_code 2 "Unauthorized").
 
-    def authorize(self, password=""):
-        return self.invia("authorize", client_type=self.client_type, client_id=str(uuid.uuid4()),
-                          app_name=self.app_name, app_version=self.app_version, features=0, password=password or "")
+    def start(self, camera_password="", stream_width=1920, stream_height=1080, enc_type=1,
+              force=False, ping_interval=10000, sync_session_id=0, zixi_full_fov_url=""):
+        """Avvia la sessione e AUTENTICA. Campi/valori ricavati dall'APK (CommandStart,
+        CustomRtmpConfigEncTypes.ENC_H264=1, ApiController.PING_INTERVAL_MS=10000).
+        ATTENZIONE: start configura una sessione di output/preview sulla camera: potrebbe
+        toccare lo streaming in corso. Tienilo in mente quando lo usi dal vivo."""
+        return self.invia("start", camera_password=camera_password,
+                          stream_width=int(stream_width), stream_height=int(stream_height),
+                          enc_type=int(enc_type), force=bool(force),
+                          ping_interval=int(ping_interval), sync_session_id=int(sync_session_id),
+                          zixi_full_FOV_URL=str(zixi_full_fov_url))
 
-    def ping(self):
-        return self.invia("ping")
-
-    def start_output_stream(self, width=1920, height=1080):
-        return self.invia("start_output_stream", width=width, height=height)
-
-    def stop_output_stream(self):
-        return self.invia("stop_output_stream")
-
-    def start_recording(self):
-        return self.invia("start_recording")
-
-    def stop_recording(self):
-        return self.invia("stop_recording")
+    def autentica(self, password):
+        """Alias: autentica con la password della camera (comando start minimale)."""
+        return self.start(camera_password=password)
 
     def get_settings(self):
+        """Legge tutte le impostazioni della camera (esposizione, colore, audio...)."""
         return self.invia("get_settings")
 
-    def reboot(self):
-        return self.invia("reboot", attendi=False)
+    def set_settings(self, impostazioni):
+        """Imposta uno o piu' campi. Chiavi = CameraSettingsFieldNames:
+        ev_correction, exposure_mode, iso_limit, white_balance_preset,
+        white_balance_color_temp, brightness_level, contrast_level, saturation_level,
+        sharpness_level, hue_level, audio_enhancement_enabled, ..."""
+        return self.invia("set_settings", **(impostazioni or {}))
 
-    def set_crop(self, path, rect, transition_type=0, stream_time_sec=0.0, transition_aray=None):
-        """Inquadratura/zoom digitale. ATTENZIONE: campi da verificare (set_crop usa
-        path, transition_type, stream_time_sec, transition_aray; il rettangolo e' normalizzato)."""
-        return self.invia("set_crop", path=path, transition_type=transition_type,
-                          stream_time_sec=stream_time_sec, transition_aray=transition_aray or [rect])
+    def set_crop(self, **campi):
+        """Inquadratura/zoom digitale (rettangolo normalizzato + transizione).
+        Campi esatti da rifinire con get_settings / una cattura reale."""
+        return self.invia("set_crop", **campi)
 
-    # -------------------------------------------------- keepalive
-    def avvia_keepalive(self, intervallo=5):
-        self._keepalive = threading.Event()
+    def stream_config(self, **campi):
+        return self.invia("stream_config", **campi)
 
-        def ciclo():
-            while self._vivo and not self._keepalive.wait(intervallo):
-                try:
-                    self.ping()
-                except ErroreMevo:
-                    break
-        threading.Thread(target=ciclo, daemon=True).start()
+    def start_program_stream(self, **campi):
+        return self.invia("start_program_stream", **campi)
+
+    def stop_program_stream(self):
+        return self.invia("stop_program_stream")
+
+    def set_studio_mode(self, attivo=True):
+        return self.invia("set_studio_mode", studio_mode=bool(attivo))
+
+    def gfx_get(self):
+        return self.invia("gfx_get")
+
+    def set_time(self, epoch=None):
+        return self.invia("set_time", time=int(epoch if epoch is not None else time.time()))
+
+    def set_audio_enhancement(self, attivo=True):
+        return self.invia("set_audio_enhancement_enabled_async",
+                          audio_enhancement_enabled=bool(attivo), attendi=False)
 
 
 # ------------------------------------------------------------------ uso rapido / CLI
 
 def _cli():
     import argparse
-    ap = argparse.ArgumentParser(description="Client protocollo Mevo (scoperta e handshake)")
-    ap.add_argument("comando", nargs="?", default="scopri", choices=["scopri", "connetti"])
+    ap = argparse.ArgumentParser(description="Client protocollo Mevo (framing CMAN, porta 38000)")
+    ap.add_argument("comando", nargs="?", default="scopri", choices=["scopri", "get_settings"])
     ap.add_argument("--host")
-    ap.add_argument("--port", type=int)
-    ap.add_argument("--ssl", action="store_true")
+    ap.add_argument("--port", type=int, default=PORTA_CONTROLLO)
+    ap.add_argument("--no-ssl", action="store_true")
     ap.add_argument("--framing", default=FRAMING_PREDEFINITO, choices=list(FRAMING))
-    ap.add_argument("--client-type", type=int, default=CLIENT_TYPE)
-    ap.add_argument("--password", default="")
+    ap.add_argument("--password", default="", help="password della camera (per il comando start)")
     args = ap.parse_args()
 
     camere = []
@@ -379,21 +415,21 @@ def _cli():
         if args.comando == "scopri":
             return
         if not camere:
-            print("Nessuna camera. Passa --host e --port.")
+            print("Nessuna camera. Passa --host.")
             return
 
     host = args.host or camere[0].host
     port = args.port or (camere[0].port if camere else PORTA_CONTROLLO)
-    print("Connessione a %s:%d (framing=%s)..." % (host, port, args.framing))
-    c = ConnessioneCamera(host, port, ssl_attivo=args.ssl, framing=args.framing,
-                          client_type=args.client_type, on_notifica=lambda m: print("  notifica:", m))
+    print("Connessione a %s:%d (framing=%s, TLS=%s)..." % (host, port, args.framing, not args.no_ssl))
+    c = ConnessioneCamera(host, port, ssl_attivo=not args.no_ssl, framing=args.framing,
+                          on_notifica=lambda m: print("  notifica:", m))
     try:
         c.connetti()
-        print("authorize:", c.authorize(args.password))
-        print("ping:", c.ping())
+        if args.password:
+            print("start/auth:", c.start(camera_password=args.password))
+        print("get_settings:", c.get_settings())
     except (ErroreMevo, OSError) as e:
         print("ERRORE:", e)
-        print("Se non risponde, ricava l'incapsulamento con prove/sonda-protocollo.py e cambia FRAMING_PREDEFINITO.")
     finally:
         time.sleep(0.5)
         c.chiudi()

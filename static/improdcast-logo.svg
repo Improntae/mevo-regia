@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400" viewBox="0 0 400 400" role="img" aria-labelledby="titolo">
+<title id="titolo">Improdcast</title>
+
+<g fill="#FFDA00"><g transform="translate(68.5 19)"><g transform="translate(-219 -54)"><path fill="none" stroke="#FFDA00" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" d="M271 144a79.5 79.5 0 0 1 159 0v90a79.5 79.5 0 0 1-159 0Z M301 126C327 94 369 90 396 119 M271 198C299 198 302 138 354 138C399 138 415 184 404 238 M271 239C329 239 316 177 353 177C394 177 380 256 344 286 M286 277C320 271 341 247 350 218"/><path fill="none" stroke="#FFDA00" stroke-width="27" stroke-linecap="round" stroke-linejoin="round" d="M232.5 220V236A118 118 0 0 0 468.5 236V220 M294 403H407"/><path fill="#FFDA00" d="M334.5 352h32v50h-32z"/></g></g></g>
+</svg>

@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mevo Regia</title>
+<title>Improdcast</title>
+<link rel="icon" type="image/svg+xml" href="improdcast-logo.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="barra">
-  <div class="marchio">Mevo <b>Regia</b></div>
+  <div class="marchio"><img src="improdcast-logo.svg" alt="" class="logo-icona"><span>Improdcast</span></div>
   <nav class="schede" aria-label="Sezioni">
     <button data-scheda="regia" class="attiva">Regia</button>
     <button data-scheda="camere">Camere</button>
@@ -96,14 +97,19 @@
       </div>
 
       <div class="pannello">
-        <h3>Auto-regia</h3>
-        <label class="spunta"><input type="checkbox" id="auto-on"> Cambia camera da sola</label>
-        <div class="segmentato" id="auto-modo">
-          <button data-modo="tempo" class="attivo">A tempo</button>
+        <h3>Regista automatico</h3>
+        <div class="riga-pulsanti">
+          <button id="genera-puntata" class="primario">▶ Genera puntata</button>
+          <span class="nota" id="regia-stato"></span>
+        </div>
+        <div class="segmentato" id="auto-modo" style="margin-top:8px">
+          <button data-modo="tempo" class="attivo">A ritmo</button>
           <button data-modo="audio">Su chi parla</button>
         </div>
-        <label class="cursore" id="auto-int-riga">Ogni <input type="range" id="auto-intervallo" min="2" max="30" step="1" value="8"><output id="auto-int-v">8 s</output></label>
-        <p class="nota">"A tempo" ruota le camere a intervallo fisso. "Su chi parla" va sulla camera con l'audio più forte. Un tocco su una camera ferma l'auto-regia.</p>
+        <label class="cursore" id="auto-int-riga">Cadenza <input type="range" id="auto-intervallo" min="2" max="30" step="1" value="8"><output id="auto-int-v">8 s</output></label>
+        <label class="etichetta-note">Aggiunte <span class="nota">(overlay, ganci, grafiche — vuoto = solo stacchi)</span></label>
+        <textarea id="regia-note" class="note-regia" rows="5" placeholder="Una riga per indicazione, col minuto:&#10;0:00  lower: Mario Rossi | Esperto di streaming&#10;0:30  logo: Improntae&#10;2:00  cartello: Torniamo subito&#10;3:00  lower off"></textarea>
+        <p class="nota">Con "Genera puntata" la regia stacca da sola come un vero regista. Se scrivi delle aggiunte, le manda in onda al minuto indicato. Un tocco su una camera mette in pausa il regista.</p>
       </div>
 
       <div class="pannello pannello-largo">
@@ -151,9 +157,14 @@
         <span class="nota">Salvare riavvia il server video per qualche secondo.</span>
       </div>
     </div>
-    <div class="pannello">
-      <h3>Comandi diretti della camera</h3>
-      <p class="nota">Zoom e inquadratura nativi, esposizione, colore, audio e avvio dello stream senza l'app: arrivano appena ricaviamo il protocollo delle Mevo dall'analisi di Mevo Studio. Intanto usa la scheda <b>Scansione rete</b> e mandami il report.</p>
+    <div class="pannello" id="pannello-controlli">
+      <h3>Controlli camera</h3>
+      <div class="avviso" id="controlli-stato" style="margin:0 0 12px">Controlli pronti.</div>
+      <div class="controlli-testa">
+        <div class="segmentato" id="controlli-cam"></div>
+        <button id="controlli-auto" class="primario" title="Analizza la luce della camera e imposta i valori migliori">✨ Aggiustamento automatico</button>
+      </div>
+      <div id="camera-controlli" class="controlli-gruppi"></div>
     </div>
   </section>
 

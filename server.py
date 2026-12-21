@@ -466,8 +466,8 @@ class App:
                                  "logo": {"visibile": False, "testo": ""},
                                  "countdown": {"visibile": False, "fine": 0},
                                  "cartello": {"visibile": False, "testo": ""}},
-                     # Auto-regia: cambio automatico tra le camere.
-                     "auto": {"attivo": False, "modo": "tempo", "intervallo": 8}}
+                     # Regista automatico: stacchi automatici + note a tempo (overlay/grafiche).
+                     "auto": {"attivo": False, "modo": "tempo", "intervallo": 8, "note": "", "inizio": 0}}
         self.show_seq = 0
         self.lock_show = threading.Lock()
         self._riconcilia_show()
@@ -595,6 +595,8 @@ class App:
                                  "countdown": {"visibile": False, "fine": 0},
                                  "cartello": {"visibile": False, "testo": ""}})
         s.setdefault("auto", {"attivo": False, "modo": "tempo", "intervallo": 8})
+        s["auto"].setdefault("note", "")
+        s["auto"].setdefault("inizio", 0)
         if s["program"] not in ids:
             s["program"] = ids[0] if ids else None
         if s["preview"] not in ids:
@@ -695,9 +697,16 @@ class App:
                             g[k] = bool(p[k]) if k == "visibile" else (int(p[k]) if k == "fine" else str(p[k])[:120])
             elif op == "autoregia":
                 a = s["auto"]
-                if "attivo" in p: a["attivo"] = bool(p["attivo"])
+                if "attivo" in p:
+                    nuovo = bool(p["attivo"])
+                    if nuovo and not a.get("attivo"):
+                        a["inizio"] = int(time.time())  # inizio puntata: i tempi delle note partono da qui
+                    elif not nuovo:
+                        a["inizio"] = 0
+                    a["attivo"] = nuovo
                 if "modo" in p and p["modo"] in ("tempo", "audio"): a["modo"] = p["modo"]
                 if "intervallo" in p: a["intervallo"] = max(2, min(120, int(p["intervallo"])))
+                if "note" in p: a["note"] = str(p["note"])[:4000]
             self.show_seq += 1
             return self.show_stato_nolock()
 
@@ -707,6 +716,47 @@ class App:
                 "program": s["program"], "trans": s["trans"], "durata": s["durata"],
                 "crop": s["crop"], "audio": s["audio"],
                 "scene": s["scene"], "grafica": s["grafica"], "auto": s["auto"]}
+
+    # --- Impostazioni camera (esposizione, colore, audio...). Pronte da inviare
+    #     via il protocollo nativo delle Mevo, che e' ancora in sviluppo: per ora
+    #     si memorizzano le scelte (condivise) e si applicheranno appena sbloccato. ---
+    MOTIVO_PROTO = "Le camere non sono ancora pilotabili dal nostro protocollo (sblocco in corso): le impostazioni sono salvate e verranno inviate appena pronto."
+
+    def _file_cam_settings(self):
+        return os.path.join(DATI, "camera-settings.json")
+
+    def carica_camera_settings(self):
+        try:
+            with open(self._file_cam_settings(), encoding="utf-8") as f:
+                d = json.load(f)
+                return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _salva_camera_settings(self, d):
+        try:
+            os.makedirs(DATI, exist_ok=True)
+            with open(self._file_cam_settings(), "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=2, ensure_ascii=False)
+        except OSError:
+            pass
+
+    def camera_stato_settings(self):
+        return {"collegata": False, "motivo": self.MOTIVO_PROTO,
+                "impostazioni": self.carica_camera_settings()}
+
+    def camera_imposta(self, cam, impostazioni):
+        if not cam:
+            return {"ok": False, "errore": "camera mancante"}
+        store = self.carica_camera_settings()
+        d = store.setdefault(cam, {})
+        if isinstance(impostazioni, dict):
+            for k, v in impostazioni.items():
+                d[str(k)] = v
+        self._salva_camera_settings(store)
+        # Qui, appena il protocollo nativo e' pronto: invia set_settings alla camera.
+        return {"ok": True, "applicato": False, "motivo": self.MOTIVO_PROTO,
+                "cam": cam, "impostazioni": d}
 
     def aggiorna_config(self, nuova):
         vecchia = self.cfg
@@ -852,6 +902,8 @@ class Gestore(BaseHTTPRequestHandler):
             return self._json(200, APP.show_stato())
         if p == "/api/config":
             return self._json(200, APP.cfg)
+        if p == "/api/camera-settings":
+            return self._json(200, APP.camera_stato_settings())
         if p == "/api/scansione":
             return self._json(200, APP.scansione.riepilogo())
         if p == "/api/scansione/report":
@@ -884,6 +936,8 @@ class Gestore(BaseHTTPRequestHandler):
         if p == "/api/config":
             riavviato = APP.aggiorna_config(corpo)
             return self._json(200, {"ok": True, "media_riavviato": riavviato, "config": APP.cfg})
+        if p == "/api/camera-settings":
+            return self._json(200, APP.camera_imposta(corpo.get("cam", ""), corpo.get("impostazioni", {})))
         if p == "/api/registrazione":
             errori = APP.imposta_registrazione(bool(corpo.get("programma")), bool(corpo.get("iso")))
             return self._json(200 if not errori else 500, {"ok": not errori, "errori": errori})

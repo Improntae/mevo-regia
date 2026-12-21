@@ -1030,7 +1030,17 @@ def main():
         except OSError:
             pass
         script = os.path.join(BASE, "server.py")
-        os.execv(sys.executable, [sys.executable, script] + sys.argv[1:])
+        argv = [sys.executable, script] + sys.argv[1:]
+        if os.name == "nt":
+            # Su Windows os.execv concatena gli argomenti in un'unica stringa di comando e sbaglia
+            # i percorsi con spazi (es. "C:\\Users\\Luca PC's\\..."): il nuovo processo riceve un
+            # argomento spezzato e non parte. subprocess cita bene ogni argomento; socket e MediaMTX
+            # sono gia' chiusi sopra, quindi niente conflitto di porte. os._exit perche' siamo in un
+            # thread (del Timer dell'aggiornatore): sys.exit non terminerebbe il processo.
+            subprocess.Popen(argv)
+            os._exit(0)
+        else:
+            os.execv(sys.executable, argv)
 
     APP.aggiornatore = aggiornatore.Aggiornatore(riavvia)
     APP.aggiornatore.avvia()

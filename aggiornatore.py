@@ -23,7 +23,10 @@ DATI = os.path.join(BASE, "dati")
 # Cartelle/file che l'aggiornatore NON tocca mai (locali a questa macchina).
 PROTETTI = {"bin", "dati", "registrazioni", "python", ".git"}
 # Estensioni di codice che l'aggiornatore sostituisce dal repo.
-ESTENSIONI = (".py", ".js", ".css", ".html", ".md", ".command", ".sh", ".bat", ".json", ".plist", ".txt")
+# Estensioni dei file che l'aggiornamento copia. Oltre al codice servono gli asset
+# (loghi SVG, immagini, font, favicon): shutil.copy2 è binary-safe, quindi vanno bene.
+ESTENSIONI = (".py", ".js", ".css", ".html", ".md", ".command", ".sh", ".bat", ".json", ".plist", ".txt",
+              ".svg", ".png", ".ico", ".webp", ".jpg", ".jpeg", ".gif", ".woff", ".woff2", ".ttf")
 
 GITHUB_API = "https://api.github.com"
 GITHUB_DL = "https://codeload.github.com"

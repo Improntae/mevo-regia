@@ -8,7 +8,8 @@ registrazione, impostazioni...). Solo libreria standard di Python (3.9+).
 STATO: framing CONFERMATO dal reverse della libreria nativa (vedi docs/protocollo.md):
 protocollo "cameraman" su porta 38000, solo-TLS, messaggi incapsulati come
   b"CMAN" + <u32 big-endian = lunghezza del JSON> + JSON
-envelope JSON con chiave "command". Nessun authorize (i comandi partono diretti).
+envelope JSON con chiave "command". AUTENTICAZIONE: primo comando `authorize`
+(client_type/client_id/app_name/app_version/features/password); poi get_settings/set_settings.
 
 === DA CONFERMARE CON UNA CAMERA REALE (prova-vecchio-protocollo.py) ===
   CAMPO_ID : come la camera correla richiesta/risposta. Dalla risposta di get_settings
@@ -21,6 +22,7 @@ import ssl
 import struct
 import threading
 import time
+import uuid
 
 try:
     import scanner  # scoperta mDNS (stessa cartella)
@@ -37,6 +39,12 @@ PORTA_CONTROLLO = 38000           # porta di controllo (servizio _ls-cameraman)
 SERVIZIO_MDNS = "_ls-cameraman._tcp"
 # Chiave del comando nel JSON (confermata nel nativo: json["command"] = nome)
 CHIAVE_COMANDO = "command"
+
+# AUTENTICAZIONE: il PRIMO comando dopo il TLS e' `authorize` (CommandAuthorize), non `start`
+# (che e' codice legacy, deprecato: risponde error_code 31). Vedi docs/protocollo.md.
+CLIENT_ID = str(uuid.uuid4())          # identificatore stabile del nostro client per la sessione
+APP_NAME = "mevo(android;34;Google;Pixel 7)"
+APP_VERSION = "4.3.2"
 
 
 # ------------------------------------------------------------------ incapsulamento (framing)
@@ -334,25 +342,35 @@ class ConnessioneCamera:
         return r
 
     # -------------------------------------------------- comandi (vecchio protocollo)
-    # Nomi reali ricavati dal nativo (OldCommandsTypes / stringhe in libnative-lib.so).
-    # AUTENTICAZIONE: il comando `start` porta `camera_password` (le Mevo sono protette:
-    # senza, get_settings torna result:false error_code 2 "Unauthorized").
+    # Nomi reali ricavati dal nativo (OldCommandsTypes / stringhe in libnative-lib.so) e dal
+    # Java (com.mevo.cameraman.command). Vedi docs/protocollo.md.
+
+    def authorize(self, password="", client_id=None, app_name=APP_NAME,
+                  app_version=APP_VERSION, client_type=2, features=43):
+        """AUTENTICA la connessione: e' il PRIMO comando dopo il TLS. Ricavato dal reverse
+        (CommandAuthorize / CommandAuthorizeJsonAdapter + ordine di connessione): chiavi
+        client_type(=2), client_id(UUID), app_name, app_version, features(=43), password.
+        Dopo un authorize con result:true, get_settings/set_settings sono autorizzati
+        (prima tornano result:false error_code 2 "Unauthorized")."""
+        return self.invia("authorize", client_type=int(client_type),
+                          client_id=str(client_id or CLIENT_ID), app_name=str(app_name),
+                          app_version=str(app_version), features=int(features),
+                          password=str(password))
+
+    def autentica(self, password):
+        """Alias: autentica con la password della camera (comando authorize)."""
+        return self.authorize(password=password)
 
     def start(self, camera_password="", stream_width=1920, stream_height=1080, enc_type=1,
               force=False, ping_interval=10000, sync_session_id=0, zixi_full_fov_url=""):
-        """Avvia la sessione e AUTENTICA. Campi/valori ricavati dall'APK (CommandStart,
-        CustomRtmpConfigEncTypes.ENC_H264=1, ApiController.PING_INTERVAL_MS=10000).
-        ATTENZIONE: start configura una sessione di output/preview sulla camera: potrebbe
-        toccare lo streaming in corso. Tienilo in mente quando lo usi dal vivo."""
+        """LEGACY: comando `start` del vecchio protocollo nativo (CameraCommandStart). NON e'
+        l'autenticazione (per quella usa authorize): nel firmware attuale e' deprecato e
+        risponde error_code 31 "Invalid command syntax". Tenuto per riferimento/diagnostica."""
         return self.invia("start", camera_password=camera_password,
                           stream_width=int(stream_width), stream_height=int(stream_height),
                           enc_type=int(enc_type), force=bool(force),
                           ping_interval=int(ping_interval), sync_session_id=int(sync_session_id),
                           zixi_full_FOV_URL=str(zixi_full_fov_url))
-
-    def autentica(self, password):
-        """Alias: autentica con la password della camera (comando start minimale)."""
-        return self.start(camera_password=password)
 
     def get_settings(self):
         """Legge tutte le impostazioni della camera (esposizione, colore, audio...)."""
@@ -426,7 +444,7 @@ def _cli():
     try:
         c.connetti()
         if args.password:
-            print("start/auth:", c.start(camera_password=args.password))
+            print("authorize:", c.authorize(password=args.password))
         print("get_settings:", c.get_settings())
     except (ErroreMevo, OSError) as e:
         print("ERRORE:", e)

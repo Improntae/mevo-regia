@@ -167,7 +167,10 @@ class GestoreMediaMTX:
             "webrtcAddress: :%d" % PORTA_WEBRTC,
             "webrtcAllowOrigins: ['*']",
             "webrtcLocalUDPAddress: :%d" % PORTA_WEBRTC_UDP,
-            "webrtcIPsFromInterfaces: true",
+            # false: non mettere tra i candidati ICE gli IP di TUTTE le interfacce (VPN come
+            # Tailscale, Docker, ecc.): dai telecomandi in LAN non sono raggiungibili e fanno
+            # fallire/rallentare l'aggancio del video. Annunciamo solo gli IP LAN giusti sotto.
+            "webrtcIPsFromInterfaces: false",
             "webrtcAdditionalHosts: [%s]" % ", ".join(yaml_str(ip) for ip in ip_lan),
             "srt: true",
             "srtAddress: :%d" % PORTA_SRT,

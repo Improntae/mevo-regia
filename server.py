@@ -32,6 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scanner
 import aggiornatore
 
+# Alcuni sistemi non hanno .svg (e altri) nel registro MIME: senza questo il server
+# li manda come application/octet-stream e il browser non mostra il logo (immagine rotta).
+for _ext, _mt in ((".svg", "image/svg+xml"), (".js", "text/javascript"), (".mjs", "text/javascript"),
+                  (".css", "text/css"), (".json", "application/json"), (".wasm", "application/wasm")):
+    mimetypes.add_type(_mt, _ext)
+
 VERSIONE = "1.1.0"
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(BASE, "static")
